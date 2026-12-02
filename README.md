@@ -1,6 +1,6 @@
 # ESSH（Enhanced SSH）
 
-ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定和認證方式。自 `v0.4.0` 起，可在互動式終端機使用本地說明指令。
+ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定和認證方式。`v0.5.0` 可在互動式終端機查看遠端 Bash 回報的工作目錄。
 
 ## 開發環境
 
@@ -42,11 +42,14 @@ ESSH 將參數與標準輸入、輸出和錯誤串流交給 OpenSSH，並回傳�
 
 OpenSSH 使用預設 Escape 字元時，`~?` 顯示原生說明，`~.` 斷開連線，`~~` 傳送一個 `~`。一般指令中的 `~h` 與帶有 bracketed paste 標記的貼上文字照常轉送。[OpenSSH Escape 指令](https://man.openbsd.org/ssh#ESCAPE_CHARACTERS)
 
+在遠端 Bash 載入整合腳本後，於提示行行首分別按 `~`、`p`，即可查看最近一次回報的目錄。執行 `cd` 後，Bash 會在下一個提示行回報新目錄。收到有效 OSC 7 前，`~p` 顯示 `unknown`。適用於單層 SSH 工作階段。[Bash 整合與安裝說明](shell/bash/README.md)
+
 ## 專案目錄
 
 - `CMakeLists.txt` 定義 `essh` 執行檔及 C++20 編譯設定。
 - [`src/`](src/README.md) 是 C++ 原始碼目錄，內有程式入口與模組說明。
-- [`tests/`](tests/README.md) 說明如何執行本地控制指令的自動化測試。
+- [`shell/`](shell/README.md) 包含遠端 Shell 整合腳本。
+- [`tests/`](tests/README.md) 說明如何執行本地指令和遠端路徑的自動化測試。
 - [版本開發計畫](ROADMAP.md) 列出各版本的功能目標與驗收條件。
 
 新增原始碼目錄時，請在該目錄放一份 `README.md`，說明目錄職責、主要檔案和使用方式。模組隨功能開發逐步加入。

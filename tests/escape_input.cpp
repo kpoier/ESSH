@@ -15,13 +15,13 @@ bool check(std::string_view name, std::initializer_list<std::string_view> chunks
     if (session_ready) {
         input.enable_shortcuts();
     }
-    std::string forwarded;
-    std::size_t help = 0;
+    essh::EscapeInputResult result;
     for (const auto chunk : chunks) {
-        help += input.append(chunk, forwarded);
+        input.append(chunk, result);
     }
 
-    if (forwarded != expected_output || help != expected_help) {
+    if (result.forwarded != expected_output
+        || result.commands != std::vector(expected_help, essh::LocalCommand::help)) {
         std::cerr << name << ": unexpected forwarded input or help count\n";
         return false;
     }
@@ -68,11 +68,20 @@ int main()
                      {"\r\x1b[A~h", "\r~h"}, "\r\x1b[A~h\r", 1);
 
     essh::EscapeInput input;
-    std::string forwarded;
-    success &= input.append("\x1b", forwarded) == 0 && forwarded.empty() && input.has_partial_key_sequence();
-    input.flush_partial_key_sequence(forwarded);
-    success &= forwarded == "\x1b" && !input.has_partial_key_sequence();
+    essh::EscapeInputResult result;
+    input.append("\x1b", result);
+    success &= result.commands.empty() && result.forwarded.empty() && input.has_partial_key_sequence();
+    input.flush_partial_key_sequence(result);
+    success &= result.forwarded == "\x1b" && !input.has_partial_key_sequence();
     input.enable_shortcuts();
-    success &= input.append("~h", forwarded) == 1 && forwarded == "\x1b";
+    input.append("~", result);
+    input.append("p~h~p", result);
+    input.append("\r\x1b[200~~p\x1b[201~", result);
+    success &= result.forwarded == "\x1b\r\x1b[200~~p\x1b[201~";
+    success &= result.commands == std::vector{essh::LocalCommand::remote_directory, essh::LocalCommand::help,
+                                               essh::LocalCommand::remote_directory};
+    if (!success) {
+        std::cerr << "Unexpected terminal input or local command\n";
+    }
     return success ? 0 : 1;
 }

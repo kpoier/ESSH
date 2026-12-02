@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ESSH VERSION 0.4.2 LANGUAGES CXX)
+project(ESSH VERSION 0.5.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "ESSH requires Windows.")
@@ -9,6 +9,7 @@ endif()
 add_executable(essh
     src/escape_input.cpp
     src/main.cpp
+    src/remote_directory.cpp
     src/ssh_mode.cpp
     src/platform/windows/process.cpp
     src/platform/windows/terminal.cpp
@@ -26,4 +27,9 @@ if(BUILD_TESTING)
     target_include_directories(essh_escape_input_test PRIVATE src)
     target_compile_features(essh_escape_input_test PRIVATE cxx_std_20)
     add_test(NAME escape_input COMMAND essh_escape_input_test)
+
+    add_executable(essh_remote_directory_test tests/remote_directory.cpp src/remote_directory.cpp)
+    target_include_directories(essh_remote_directory_test PRIVATE src)
+    target_compile_features(essh_remote_directory_test PRIVATE cxx_std_20)
+    add_test(NAME remote_directory COMMAND essh_remote_directory_test)
 endif()

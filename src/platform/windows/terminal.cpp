@@ -1,11 +1,13 @@
 #include "terminal.hpp"
 
 #include "../../escape_input.hpp"
+#include "../../remote_directory.hpp"
 #include "process.hpp"
 
 #include <array>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -23,10 +25,13 @@ class TerminalOutput {
 public:
     explicit TerminalOutput(HANDLE console) : console_(console) {}
     DWORD write(std::string_view text);
+    void update_remote_directory(std::string directory);
+    DWORD show_local_command(LocalCommand command);
 
 private:
     HANDLE console_;
     std::mutex mutex_;
+    std::optional<std::string> remote_directory_;
 };
 
 class ConsoleMode {
@@ -105,18 +110,18 @@ DWORD write_ssh_input(HANDLE pipe, std::string_view remaining, std::stop_token s
     return ERROR_SUCCESS;
 }
 
-DWORD dispatch_terminal_input(HANDLE pipe, TerminalOutput& output, std::string_view forwarded,
-                              std::size_t help_requests, std::stop_token stop)
+DWORD dispatch_terminal_input(HANDLE pipe, TerminalOutput& output, const EscapeInputResult& input,
+                              std::stop_token stop)
 {
-    constexpr std::string_view help = "\r\nESSH local commands\r\n"
-                                      "  ~h  Show ESSH help\r\n"
-                                      "  ~?  Show OpenSSH help\r\n\r\n";
-    const DWORD input_error = write_ssh_input(pipe, forwarded, stop);
+    const DWORD input_error = write_ssh_input(pipe, input.forwarded, stop);
     if (input_error != ERROR_SUCCESS) {
         return input_error;
     }
-    for (std::size_t request = 0; request < help_requests && !stop.stop_requested(); ++request) {
-        const DWORD output_error = output.write(help);
+    for (const auto command : input.commands) {
+        if (stop.stop_requested()) {
+            break;
+        }
+        const DWORD output_error = output.show_local_command(command);
         if (output_error != ERROR_SUCCESS) {
             return output_error;
         }
@@ -131,11 +136,12 @@ DWORD forward_input(HANDLE console, HANDLE pipe, TerminalOutput& output, HANDLE 
     std::array<char, input_utf8_capacity> utf8{};
     DWORD pending = 0;
     EscapeInput escape_input;
-    std::string forwarded;
-    forwarded.reserve(input_utf8_capacity);
+    EscapeInputResult input;
+    input.forwarded.reserve(input_utf8_capacity);
 
     while (!stop.stop_requested()) {
-        forwarded.clear();
+        input.forwarded.clear();
+        input.commands.clear();
         if (escape_input.has_partial_key_sequence()) {
             // A standalone Escape must still reach programs such as Vim promptly.
             const DWORD ready = WaitForSingleObject(console, 20);
@@ -143,8 +149,8 @@ DWORD forward_input(HANDLE console, HANDLE pipe, TerminalOutput& output, HANDLE 
                 return stop.stop_requested() ? ERROR_SUCCESS : GetLastError();
             }
             if (ready == WAIT_TIMEOUT) {
-                escape_input.flush_partial_key_sequence(forwarded);
-                const DWORD error = write_ssh_input(pipe, forwarded, stop);
+                escape_input.flush_partial_key_sequence(input);
+                const DWORD error = dispatch_terminal_input(pipe, output, input, stop);
                 if (error != ERROR_SUCCESS) {
                     return stop.stop_requested() || pipe_closed(error) ? ERROR_SUCCESS : error;
                 }
@@ -178,8 +184,8 @@ DWORD forward_input(HANDLE console, HANDLE pipe, TerminalOutput& output, HANDLE 
                 }
                 mode_probe = nullptr;
             }
-            const auto help_requests = escape_input.append({utf8.data(), static_cast<std::size_t>(length)}, forwarded);
-            const DWORD error = dispatch_terminal_input(pipe, output, forwarded, help_requests, stop);
+            escape_input.append({utf8.data(), static_cast<std::size_t>(length)}, input);
+            const DWORD error = dispatch_terminal_input(pipe, output, input, stop);
             if (error != ERROR_SUCCESS) {
                 return stop.stop_requested() || pipe_closed(error) ? ERROR_SUCCESS : error;
             }
@@ -216,46 +222,96 @@ DWORD TerminalOutput::write(std::string_view utf8)
     }
 
     std::array<wchar_t, output_buffer_size> wide{};
-    const int length = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
-                                           wide.data(), static_cast<int>(wide.size()));
-    if (length == 0) {
-        return GetLastError();
-    }
-
-    std::wstring_view remaining(wide.data(), static_cast<std::size_t>(length));
     const std::lock_guard lock(mutex_);
-    while (!remaining.empty()) {
-        DWORD written = 0;
-        if (!WriteConsoleW(console_, remaining.data(), static_cast<DWORD>(remaining.size()), &written, nullptr)) {
+    while (!utf8.empty()) {
+        const auto bytes = utf8.size() <= wide.size() ? utf8.size()
+                                                    : complete_utf8_prefix(utf8.substr(0, wide.size()));
+        const int length = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(bytes),
+                                               wide.data(), static_cast<int>(wide.size()));
+        if (length == 0) {
             return GetLastError();
         }
-        if (written == 0) {
-            return ERROR_WRITE_FAULT;
+        std::wstring_view remaining(wide.data(), static_cast<std::size_t>(length));
+        while (!remaining.empty()) {
+            DWORD written = 0;
+            if (!WriteConsoleW(console_, remaining.data(), static_cast<DWORD>(remaining.size()), &written, nullptr)) {
+                return GetLastError();
+            }
+            if (written == 0) {
+                return ERROR_WRITE_FAULT;
+            }
+            remaining.remove_prefix(written);
         }
-        remaining.remove_prefix(written);
+        utf8.remove_prefix(bytes);
     }
     return ERROR_SUCCESS;
+}
+
+void TerminalOutput::update_remote_directory(std::string directory)
+{
+    const std::lock_guard lock(mutex_);
+    remote_directory_ = std::move(directory);
+}
+
+DWORD TerminalOutput::show_local_command(LocalCommand command)
+{
+    if (command == LocalCommand::help) {
+        return write("\r\nESSH local commands\r\n"
+                     "  ~h  Show ESSH help\r\n"
+                     "  ~p  Show remote directory\r\n"
+                     "  ~?  Show OpenSSH help\r\n\r\n");
+    }
+
+    std::optional<std::string> directory;
+    {
+        const std::lock_guard lock(mutex_);
+        directory = remote_directory_;
+    }
+    if (!directory) {
+        return write("\r\nESSH remote directory: unknown (no valid OSC 7 report received)\r\n\r\n");
+    }
+
+    return write("\r\nESSH remote directory: " + display_remote_directory(*directory) + "\r\n\r\n");
 }
 
 DWORD forward_output(HANDLE pipe, TerminalOutput& output)
 {
     std::array<char, output_buffer_size> utf8{};
     std::size_t pending = 0;
+    DirectoryReports reports;
+    DirectoryReportResult result;
+    result.visible.reserve(output_buffer_size);
+
+    const auto write_result = [&] {
+        if (result.directory) {
+            // A report updates status only. Local actions are dispatched by the input worker.
+            output.update_remote_directory(std::move(*result.directory));
+            result.directory.reset();
+        }
+        const DWORD error = output.write(result.visible);
+        result.visible.clear();
+        return error;
+    };
 
     for (;;) {
         DWORD count = 0;
         if (!ReadFile(pipe, utf8.data() + pending, output_chunk_size, &count, nullptr)) {
             const DWORD error = GetLastError();
-            return pipe_closed(error) ? output.write({utf8.data(), pending}) : error;
+            if (!pipe_closed(error)) {
+                return error;
+            }
         }
         if (count == 0) {
-            return output.write({utf8.data(), pending});
+            reports.append({utf8.data(), pending}, result);
+            reports.finish(result);
+            return write_result();
         }
 
         // Pipe reads can end inside a UTF-8 character. Carry those bytes into the next read.
         const std::string_view buffer(utf8.data(), pending + count);
         const auto complete = complete_utf8_prefix(buffer);
-        const DWORD error = output.write(buffer.substr(0, complete));
+        reports.append(buffer.substr(0, complete), result);
+        const DWORD error = write_result();
         if (error != ERROR_SUCCESS) {
             return error;
         }

@@ -1,5 +1,6 @@
 # 自動化測試
 
-`escape_input.cpp` 驗證登入前後的本地指令啟用、跨讀取的 `~h`、Win32 鍵盤事件、游標回報、輸入法組字事件、原生 SSH 指令轉送，以及帶有 bracketed paste 標記的輸入。測試直接餵入位元組，可在本機獨立執行。
+- `escape_input.cpp` 驗證登入前後的本地指令啟用、跨讀取的 `~h` 與 `~p`、Win32 鍵盤事件、原生 SSH 指令轉送，以及帶有 bracketed paste 標記的輸入。
+- `remote_directory.cpp` 驗證分段的 OSC 7、路徑解碼、格式錯誤或過長的回報，以及顯示時的控制字元轉義。
 
 從專案根目錄建置後執行 `ctest --test-dir build -C Debug --output-on-failure`。

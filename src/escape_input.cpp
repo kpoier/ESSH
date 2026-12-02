@@ -97,15 +97,16 @@ void EscapeInput::enable_shortcuts()
     at_line_start_ = true;
 }
 
-std::size_t EscapeInput::accept_key(char byte, std::string_view wire, std::string& forwarded)
+void EscapeInput::accept_key(char byte, std::string_view wire, EscapeInputResult& result)
 {
-    if (!pending_tilde_.empty() && byte == 'h') {
+    if (!pending_tilde_.empty() && (byte == 'h' || byte == 'p')) {
         pending_tilde_.clear();
-        forward_pending(forwarded);
+        forward_pending(result.forwarded);
         at_line_start_ = true;
-        return 1;
+        result.commands.push_back(byte == 'h' ? LocalCommand::help : LocalCommand::remote_directory);
+        return;
     }
-    forward_pending(forwarded);
+    forward_pending(result.forwarded);
 
     constexpr std::string_view paste_start = "\x1b[200~";
     constexpr std::string_view paste_end = "\x1b[201~";
@@ -122,12 +123,11 @@ std::size_t EscapeInput::accept_key(char byte, std::string_view wire, std::strin
     if (enabled_ && at_line_start_ && !pasting_ && byte == '~') {
         pending_tilde_.assign(wire);
         at_line_start_ = false;
-        return 0;
+        return;
     }
 
     at_line_start_ = byte == '\r' || byte == '\n';
-    forwarded.append(wire);
-    return 0;
+    result.forwarded.append(wire);
 }
 
 void EscapeInput::forward_pending(std::string& forwarded)
@@ -152,17 +152,16 @@ void EscapeInput::forward_key_event(std::string_view wire, std::string& forwarde
     }
 }
 
-void EscapeInput::flush_partial_key_sequence(std::string& forwarded)
+void EscapeInput::flush_partial_key_sequence(EscapeInputResult& result)
 {
     for (const char& byte : key_sequence_) {
-        accept_key(byte, {&byte, 1}, forwarded);
+        accept_key(byte, {&byte, 1}, result);
     }
     key_sequence_.clear();
 }
 
-std::size_t EscapeInput::append(std::string_view bytes, std::string& forwarded)
+void EscapeInput::append(std::string_view bytes, EscapeInputResult& result)
 {
-    std::size_t help_requests = 0;
     for (const char byte : bytes) {
         if (key_sequence_.size() == 1 && byte == '[') {
             key_sequence_.push_back(byte);
@@ -179,9 +178,9 @@ std::size_t EscapeInput::append(std::string_view bytes, std::string& forwarded)
                     key_sequence_.push_back(byte);
                     const bool alt_composition = alt_key(key->virtual_key) && key->character != 0;
                     if ((!key->down && !alt_composition) || (key->character == 0 && non_character_key(key->virtual_key))) {
-                        forward_key_event(key_sequence_, forwarded);
+                        forward_key_event(key_sequence_, result.forwarded);
                     } else {
-                        help_requests += accept_key(key_character(*key), key_sequence_, forwarded);
+                        accept_key(key_character(*key), key_sequence_, result);
                     }
                     key_sequence_.clear();
                     continue;
@@ -190,21 +189,20 @@ std::size_t EscapeInput::append(std::string_view bytes, std::string& forwarded)
             const bool focus_report = key_sequence_.size() == 2 && (byte == 'I' || byte == 'O');
             if (focus_report || (byte == 'R' && cursor_position_report(std::string_view(key_sequence_).substr(2)))) {
                 key_sequence_.push_back(byte);
-                forward_key_event(key_sequence_, forwarded);
+                forward_key_event(key_sequence_, result.forwarded);
                 key_sequence_.clear();
                 continue;
             }
         }
 
         // Other VT sequences pass through as text. A lone Escape is also flushed by the reader.
-        flush_partial_key_sequence(forwarded);
+        flush_partial_key_sequence(result);
         if (byte == '\x1b') {
             key_sequence_.push_back(byte);
         } else {
-            help_requests += accept_key(byte, {&byte, 1}, forwarded);
+            accept_key(byte, {&byte, 1}, result);
         }
     }
-    return help_requests;
 }
 
 } // namespace essh
