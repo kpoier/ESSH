@@ -1,9 +1,12 @@
 #include "terminal.hpp"
 
+#include "../../escape_input.hpp"
 #include "process.hpp"
 
 #include <array>
 #include <cstring>
+#include <mutex>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -12,8 +15,19 @@ namespace essh::platform::windows {
 namespace {
 
 constexpr DWORD input_chunk_size = 256;
+constexpr DWORD input_utf8_capacity = (input_chunk_size + 1) * 3;
 constexpr DWORD output_chunk_size = 4096;
 constexpr DWORD output_buffer_size = output_chunk_size + 3;
+
+class TerminalOutput {
+public:
+    explicit TerminalOutput(HANDLE console) : console_(console) {}
+    DWORD write(std::string_view text);
+
+private:
+    HANDLE console_;
+    std::mutex mutex_;
+};
 
 class ConsoleMode {
 public:
@@ -76,13 +90,66 @@ bool pipe_closed(DWORD error)
     return error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA || error == ERROR_HANDLE_EOF;
 }
 
-DWORD forward_input(HANDLE console, HANDLE pipe, std::stop_token stop)
+DWORD write_ssh_input(HANDLE pipe, std::string_view remaining, std::stop_token stop)
+{
+    while (!remaining.empty() && !stop.stop_requested()) {
+        DWORD written = 0;
+        if (!WriteFile(pipe, remaining.data(), static_cast<DWORD>(remaining.size()), &written, nullptr)) {
+            return GetLastError();
+        }
+        if (written == 0) {
+            return ERROR_WRITE_FAULT;
+        }
+        remaining.remove_prefix(written);
+    }
+    return ERROR_SUCCESS;
+}
+
+DWORD dispatch_terminal_input(HANDLE pipe, TerminalOutput& output, std::string_view forwarded,
+                              std::size_t help_requests, std::stop_token stop)
+{
+    constexpr std::string_view help = "\r\nESSH local commands\r\n"
+                                      "  ~h  Show ESSH help\r\n"
+                                      "  ~?  Show OpenSSH help\r\n\r\n";
+    const DWORD input_error = write_ssh_input(pipe, forwarded, stop);
+    if (input_error != ERROR_SUCCESS) {
+        return input_error;
+    }
+    for (std::size_t request = 0; request < help_requests && !stop.stop_requested(); ++request) {
+        const DWORD output_error = output.write(help);
+        if (output_error != ERROR_SUCCESS) {
+            return output_error;
+        }
+    }
+    return ERROR_SUCCESS;
+}
+
+DWORD forward_input(HANDLE console, HANDLE pipe, TerminalOutput& output, std::stop_token stop)
 {
     std::array<wchar_t, input_chunk_size + 1> wide{};
-    std::array<char, wide.size() * 3> utf8{};
+    std::array<char, input_utf8_capacity> utf8{};
     DWORD pending = 0;
+    EscapeInput escape_input;
+    std::string forwarded;
+    forwarded.reserve(input_utf8_capacity);
 
     while (!stop.stop_requested()) {
+        forwarded.clear();
+        if (escape_input.has_partial_key_sequence()) {
+            // A standalone Escape must still reach programs such as Vim promptly.
+            const DWORD ready = WaitForSingleObject(console, 20);
+            if (ready == WAIT_FAILED) {
+                return stop.stop_requested() ? ERROR_SUCCESS : GetLastError();
+            }
+            if (ready == WAIT_TIMEOUT) {
+                escape_input.flush_partial_key_sequence(forwarded);
+                const DWORD error = write_ssh_input(pipe, forwarded, stop);
+                if (error != ERROR_SUCCESS) {
+                    return stop.stop_requested() || pipe_closed(error) ? ERROR_SUCCESS : error;
+                }
+                continue;
+            }
+        }
         DWORD count = 0;
         if (!ReadConsoleW(console, wide.data() + pending, input_chunk_size, &count, nullptr)) {
             const DWORD error = GetLastError();
@@ -102,17 +169,10 @@ DWORD forward_input(HANDLE console, HANDLE pipe, std::stop_token stop)
             if (length == 0) {
                 return GetLastError();
             }
-            std::string_view remaining(utf8.data(), static_cast<std::size_t>(length));
-            while (!remaining.empty() && !stop.stop_requested()) {
-                DWORD written = 0;
-                if (!WriteFile(pipe, remaining.data(), static_cast<DWORD>(remaining.size()), &written, nullptr)) {
-                    const DWORD error = GetLastError();
-                    return stop.stop_requested() || pipe_closed(error) ? ERROR_SUCCESS : error;
-                }
-                if (written == 0) {
-                    return ERROR_WRITE_FAULT;
-                }
-                remaining.remove_prefix(written);
+            const auto help_requests = escape_input.append({utf8.data(), static_cast<std::size_t>(length)}, forwarded);
+            const DWORD error = dispatch_terminal_input(pipe, output, forwarded, help_requests, stop);
+            if (error != ERROR_SUCCESS) {
+                return stop.stop_requested() || pipe_closed(error) ? ERROR_SUCCESS : error;
             }
         }
         if (pending != 0) {
@@ -140,7 +200,7 @@ std::size_t complete_utf8_prefix(std::string_view text)
     return text.size() - start < width ? start : text.size();
 }
 
-DWORD write_console(HANDLE console, std::string_view utf8)
+DWORD TerminalOutput::write(std::string_view utf8)
 {
     if (utf8.empty()) {
         return ERROR_SUCCESS;
@@ -154,9 +214,10 @@ DWORD write_console(HANDLE console, std::string_view utf8)
     }
 
     std::wstring_view remaining(wide.data(), static_cast<std::size_t>(length));
+    const std::lock_guard lock(mutex_);
     while (!remaining.empty()) {
         DWORD written = 0;
-        if (!WriteConsoleW(console, remaining.data(), static_cast<DWORD>(remaining.size()), &written, nullptr)) {
+        if (!WriteConsoleW(console_, remaining.data(), static_cast<DWORD>(remaining.size()), &written, nullptr)) {
             return GetLastError();
         }
         if (written == 0) {
@@ -167,7 +228,7 @@ DWORD write_console(HANDLE console, std::string_view utf8)
     return ERROR_SUCCESS;
 }
 
-DWORD forward_output(HANDLE pipe, HANDLE console)
+DWORD forward_output(HANDLE pipe, TerminalOutput& output)
 {
     std::array<char, output_buffer_size> utf8{};
     std::size_t pending = 0;
@@ -176,16 +237,16 @@ DWORD forward_output(HANDLE pipe, HANDLE console)
         DWORD count = 0;
         if (!ReadFile(pipe, utf8.data() + pending, output_chunk_size, &count, nullptr)) {
             const DWORD error = GetLastError();
-            return pipe_closed(error) ? write_console(console, {utf8.data(), pending}) : error;
+            return pipe_closed(error) ? output.write({utf8.data(), pending}) : error;
         }
         if (count == 0) {
-            return write_console(console, {utf8.data(), pending});
+            return output.write({utf8.data(), pending});
         }
 
         // Pipe reads can end inside a UTF-8 character. Carry those bytes into the next read.
         const std::string_view buffer(utf8.data(), pending + count);
         const auto complete = complete_utf8_prefix(buffer);
-        const DWORD error = write_console(console, buffer.substr(0, complete));
+        const DWORD error = output.write(buffer.substr(0, complete));
         if (error != ERROR_SUCCESS) {
             return error;
         }
@@ -196,7 +257,8 @@ DWORD forward_output(HANDLE pipe, HANDLE console)
 
 class TerminalSession {
 public:
-    explicit TerminalSession(COORD size) : input_pipe_(make_pipe()), output_pipe_(make_pipe()), size_(size)
+    TerminalSession(COORD size, HANDLE console_output)
+        : input_pipe_(make_pipe()), output_pipe_(make_pipe()), size_(size), terminal_output_(console_output)
     {
         HPCON pseudoconsole = nullptr;
         check_pseudoconsole_result(CreatePseudoConsole(size_, input_pipe_.read.get(), output_pipe_.write.get(),
@@ -210,12 +272,12 @@ public:
 
     std::uint32_t run(HANDLE console_input, HANDLE console_output)
     {
-        output_ = std::jthread([this, pipe = std::move(output_pipe_.read), console_output] {
-            output_error_ = forward_output(pipe.get(), console_output);
+        output_ = std::jthread([this, pipe = std::move(output_pipe_.read)] {
+            output_error_ = forward_output(pipe.get(), terminal_output_);
         });
         const auto process = start_ssh_in_pseudoconsole(pseudoconsole_.get());
         input_ = std::jthread([this, console_input](std::stop_token stop) {
-            input_error_ = forward_input(console_input, input_pipe_.write.get(), stop);
+            input_error_ = forward_input(console_input, input_pipe_.write.get(), terminal_output_, stop);
         });
 
         const std::array handles{process.get(), input_.native_handle(), output_.native_handle()};
@@ -273,6 +335,7 @@ private:
     Pipe input_pipe_;
     Pipe output_pipe_;
     COORD size_;
+    TerminalOutput terminal_output_;
     std::unique_ptr<void, PseudoconsoleCloser> pseudoconsole_;
     std::jthread input_;
     std::jthread output_;
@@ -302,7 +365,7 @@ std::uint32_t run_interactive_ssh()
     const ConsoleMode vt_output(output, output_mode, output_mode | ENABLE_PROCESSED_OUTPUT
                                                                  | ENABLE_VIRTUAL_TERMINAL_PROCESSING
                                                                  | DISABLE_NEWLINE_AUTO_RETURN);
-    TerminalSession terminal(window_size(output));
+    TerminalSession terminal(window_size(output), output);
     return terminal.run(input, output);
 }
 

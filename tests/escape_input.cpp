@@ -1,0 +1,61 @@
+#include "escape_input.hpp"
+
+#include <cstddef>
+#include <initializer_list>
+#include <iostream>
+#include <string>
+#include <string_view>
+
+namespace {
+
+bool check(std::string_view name, std::initializer_list<std::string_view> chunks,
+           std::string_view expected_output, std::size_t expected_help)
+{
+    essh::EscapeInput input;
+    std::string forwarded;
+    std::size_t help = 0;
+    for (const auto chunk : chunks) {
+        help += input.append(chunk, forwarded);
+    }
+
+    if (forwarded != expected_output || help != expected_help) {
+        std::cerr << name << ": unexpected forwarded input or help count\n";
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+int main()
+{
+    bool success = true;
+    success &= check("authentication before blank Enter",
+                     {"yes\r\n", "~h-password\r", "~h\r", "\r", "~h"},
+                     "yes\r\n~h-password\r~h\r\r", 1);
+    success &= check("split and repeated help", {"\r~", "h~h"}, "\r", 2);
+    success &= check("mid-line tilde", {"\r", "echo ~", "h\r"}, "\recho ~h\r", 0);
+    success &= check("native escapes and unknown escape",
+                     {"\r~", "?\r~.", "\r~~h\r~", "x"}, "\r~?\r~.\r~~h\r~x", 0);
+    success &= check("split bracketed paste with a newline",
+                     {"\r\x1b[2", "00~\r~", "h\r\x1b[20", "1~\r~h"},
+                     "\r\x1b[200~\r~h\r\x1b[201~\r", 1);
+    success &= check("paste does not arm shortcuts", {"\x1b[200~\r\x1b[201~~h"},
+                     "\x1b[200~\r\x1b[201~~h", 0);
+    success &= check("unrelated terminal sequence", {"\r\x1b[", "A\r~h"}, "\r\x1b[A\r", 1);
+    success &= check("Win32 keys and releases",
+                     {"\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_", "\x1b[0;0;12", "6;1;0;1_",
+                      "\x1b[0;0;126;0;0;1_\x1b[72;35;104;1;0;1_"},
+                     "\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_\x1b[0;0;126;0;0;1_", 1);
+    success &= check("Win32 native escape preserved",
+                     {"\r\x1b[0;0;126;1;0;1_", "\x1b[0;0;126;0;0;1_\x1b[0;0;63;1;0;1_"},
+                     "\r\x1b[0;0;126;1;0;1_\x1b[0;0;126;0;0;1_\x1b[0;0;63;1;0;1_", 0);
+    success &= check("focus reports do not change line start", {"\x1b[I\r\x1b[O~h"}, "\x1b[I\r\x1b[O", 1);
+
+    essh::EscapeInput input;
+    std::string forwarded;
+    success &= input.append("\x1b", forwarded) == 0 && forwarded.empty() && input.has_partial_key_sequence();
+    input.flush_partial_key_sequence(forwarded);
+    success &= forwarded == "\x1b" && !input.has_partial_key_sequence();
+    return success ? 0 : 1;
+}

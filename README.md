@@ -1,6 +1,6 @@
 # ESSH（Enhanced SSH）
 
-ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定和認證方式。`v0.3.0` 透過 Windows ConPTY 提供互動式終端機。
+ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定和認證方式。`v0.4.0` 可在互動式終端機使用本地說明指令。
 
 ## 開發環境
 
@@ -36,10 +36,17 @@ ESSH 將參數與標準輸入、輸出和錯誤串流交給 OpenSSH，並回傳�
 .\build\Debug\essh.exe homelab "uname -s"
 ```
 
+## 本地控制指令
+
+登入後，在空白的遠端提示行按一次 Enter，再依序輸入 `~` 和 `h`。輸入 `h` 時會直接顯示 `ESSH local commands`。看完說明後，可按 Enter 讓遠端 Shell 顯示新的提示行。
+
+OpenSSH 使用預設 Escape 字元時，`~?` 顯示原生說明，`~.` 斷開連線，`~~` 傳送一個 `~`。一般指令中的 `~h` 與帶有 bracketed paste 標記的貼上文字照常轉送。[OpenSSH Escape 指令](https://man.openbsd.org/ssh#ESCAPE_CHARACTERS)
+
 ## 專案目錄
 
 - `CMakeLists.txt` 定義 `essh` 執行檔及 C++20 編譯設定。
 - [`src/`](src/README.md) 是 C++ 原始碼目錄，內有程式入口與模組說明。
+- [`tests/`](tests/README.md) 說明如何執行本地控制指令的自動化測試。
 - [版本開發計畫](ROADMAP.md) 列出各版本的功能目標與驗收條件。
 
 新增原始碼目錄時，請在該目錄放一份 `README.md`，說明目錄職責、主要檔案和使用方式。模組隨功能開發逐步加入。
