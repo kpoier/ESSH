@@ -1,0 +1,41 @@
+# CMake build directories and in-source generator output
+/build/
+/build-*/
+/out/
+/cmake-build-*/
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/compile_commands.json
+/CMakeUserPresets.json
+/Testing/
+/.ninja_deps
+/.ninja_log
+/build.ninja
+
+# Visual Studio and local editor settings
+/.vs/
+/.vscode/
+/.idea/
+/.cache/
+/*.sln
+/*.slnx
+/*.vcxproj
+/*.vcxproj.filters
+*.user
+*.suo
+
+# Local binaries, debug symbols, and logs
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+*.ilk
+*.log
+
+# Local environment configuration and SSH files
+.env
+.env.*
+!.env.example
+.ssh/

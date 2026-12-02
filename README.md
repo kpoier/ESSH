@@ -1,0 +1,43 @@
+# ESSH（Enhanced SSH）
+
+ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH。`v0.2.0` 可直接使用現有的 SSH 主機別名、設定和認證方式。
+
+## 開發環境
+
+- Windows 11、Git 和 PowerShell。
+- Visual Studio 2022 或同版本的 Build Tools，安裝「使用 C++ 的桌面開發」工作負載、MSVC v143 和 Windows SDK。[Microsoft 安裝說明](https://learn.microsoft.com/zh-tw/cpp/build/vscpp-step-0-installation?view=msvc-170)
+- CMake 3.21 以上，供 Visual Studio 2022 產生器使用。[CMake 產生器說明](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2017%202022.html)
+- 執行時需要 Windows 內建的 OpenSSH 用戶端。若 ESSH 顯示 `Windows OpenSSH Client was not found`，可從 Windows 的「選用功能」安裝 OpenSSH 用戶端。[Windows OpenSSH 安裝說明](https://learn.microsoft.com/zh-tw/windows-server/administration/openssh/openssh_install_firstuse)
+
+## 建置與執行
+
+在專案根目錄用 PowerShell 或 CMD 建置 x64 Debug 版本，並確認能啟動 Windows OpenSSH。
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Debug
+.\build\Debug\essh.exe -V
+```
+
+`-V` 顯示的是 Windows OpenSSH 的版本。建置輸出放在 `build/`，Git 會依照 `.gitignore` 排除它。
+
+和使用 `ssh` 一樣，可傳入已設定的主機別名，或指定使用者、主機和連接埠。
+
+```powershell
+.\build\Debug\essh.exe homelab
+.\build\Debug\essh.exe -p 2222 user@host
+```
+
+ESSH 將參數與標準輸入、輸出和錯誤串流交給 OpenSSH，並回傳它的結束碼。在 PowerShell 可用 `$LASTEXITCODE` 查看，在 CMD 則可用 `echo %ERRORLEVEL%`。
+
+## 專案目錄
+
+- `CMakeLists.txt` 定義 `essh` 執行檔及 C++20 編譯設定。
+- [`src/`](src/README.md) 是 C++ 原始碼目錄，內有程式入口與模組說明。
+- [版本開發計畫](ROADMAP.md) 列出各版本的功能目標與驗收條件。
+
+新增原始碼目錄時，請在該目錄放一份 `README.md`，說明目錄職責、主要檔案和使用方式。模組隨功能開發逐步加入。
+
+## 授權
+
+本專案採用 MIT 授權，全文見 [LICENSE](LICENSE)。
