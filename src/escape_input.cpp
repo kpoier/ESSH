@@ -91,6 +91,12 @@ char key_character(const Win32Key& key)
 
 } // namespace
 
+void EscapeInput::enable_shortcuts()
+{
+    enabled_ = true;
+    at_line_start_ = true;
+}
+
 std::size_t EscapeInput::accept_key(char byte, std::string_view wire, std::string& forwarded)
 {
     if (!pending_tilde_.empty() && byte == 'h') {
@@ -116,17 +122,10 @@ std::size_t EscapeInput::accept_key(char byte, std::string_view wire, std::strin
     if (enabled_ && at_line_start_ && !pasting_ && byte == '~') {
         pending_tilde_.assign(wire);
         at_line_start_ = false;
-        previous_was_cr_ = false;
         return 0;
     }
 
-    const bool newline = byte == '\r' || byte == '\n';
-    // A deliberate blank Enter enables local shortcuts. Treat CRLF as a single Enter.
-    if (at_line_start_ && newline && !pasting_ && !(byte == '\n' && previous_was_cr_)) {
-        enabled_ = true;
-    }
-    at_line_start_ = newline;
-    previous_was_cr_ = byte == '\r';
+    at_line_start_ = byte == '\r' || byte == '\n';
     forwarded.append(wire);
     return 0;
 }

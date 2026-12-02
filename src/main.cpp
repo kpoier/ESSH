@@ -9,6 +9,9 @@
 int wmain(int argc, wchar_t* argv[])
 {
     try {
+        if (argc == 2 && argv[1] == essh::platform::windows::console_mode_probe_argument) {
+            return essh::platform::windows::run_console_mode_probe();
+        }
         if (essh::requests_ssh_shell({argv + 1, static_cast<std::size_t>(argc - 1)})) {
             return static_cast<int>(essh::platform::windows::run_interactive_ssh());
         }

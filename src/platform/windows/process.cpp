@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -66,56 +67,33 @@ BOOL WINAPI keep_waiting_on_interrupt(DWORD event)
     return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT;
 }
 
-UniqueHandle start_ssh(STARTUPINFOW& startup, BOOL inherit_handles, DWORD flags)
+UniqueHandle start_process(const std::wstring& application, std::wstring_view arguments,
+                           STARTUPINFOW& startup, BOOL inherit_handles, DWORD flags)
 {
-    const std::wstring application = system_ssh_path();
     std::wstring command_line = L'"' + application + L'"';
-    command_line.append(command_line_arguments());
+    command_line.append(arguments);
 
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(application.c_str(), command_line.data(), nullptr, nullptr, inherit_handles,
                         flags, nullptr, nullptr, &startup, &process)) {
-        const DWORD error = GetLastError();
-        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
-            throw std::runtime_error(
-                "Windows OpenSSH Client was not found. Enable OpenSSH Client in Windows Optional Features.");
-        }
-        throw_windows_error("CreateProcessW for Windows OpenSSH", error);
+        throw_windows_error("CreateProcessW", GetLastError());
     }
 
     const UniqueHandle thread(process.hThread);
     return UniqueHandle(process.hProcess);
 }
 
-UniqueHandle start_ssh_with_standard_handles()
+[[noreturn]] void report_ssh_launch_error(const std::system_error& error)
 {
-    const auto standard_input = inherit_standard_handle(STD_INPUT_HANDLE);
-    const auto standard_output = inherit_standard_handle(STD_OUTPUT_HANDLE);
-    const auto standard_error = inherit_standard_handle(STD_ERROR_HANDLE);
-
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = standard_input.get();
-    startup.hStdOutput = standard_output.get();
-    startup.hStdError = standard_error.get();
-
-    return start_ssh(startup, TRUE, 0);
-}
-
-} // namespace
-
-std::uint32_t run_system_ssh()
-{
-    if (!SetConsoleCtrlHandler(keep_waiting_on_interrupt, TRUE)) {
-        throw_windows_error("SetConsoleCtrlHandler");
+    if (error.code().value() == ERROR_FILE_NOT_FOUND || error.code().value() == ERROR_PATH_NOT_FOUND) {
+        throw std::runtime_error(
+            "Windows OpenSSH Client was not found. Enable OpenSSH Client in Windows Optional Features.");
     }
-
-    const auto process = start_ssh_with_standard_handles();
-    return wait_for_ssh(process.get());
+    throw;
 }
 
-UniqueHandle start_ssh_in_pseudoconsole(HPCON pseudoconsole)
+UniqueHandle start_in_pseudoconsole(HPCON pseudoconsole, const std::wstring& application,
+                                    std::wstring_view arguments)
 {
     SIZE_T size = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
@@ -140,7 +118,87 @@ UniqueHandle start_ssh_in_pseudoconsole(HPCON pseudoconsole)
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
     startup.lpAttributeList = attributes;
-    return start_ssh(startup.StartupInfo, FALSE, EXTENDED_STARTUPINFO_PRESENT);
+    return start_process(application, arguments, startup.StartupInfo, FALSE, EXTENDED_STARTUPINFO_PRESENT);
+}
+
+std::wstring current_executable()
+{
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (length == 0) {
+            throw_windows_error("GetModuleFileNameW for console mode probe");
+        }
+        if (length < path.size()) {
+            path.resize(length);
+            return path;
+        }
+        path.resize(path.size() * 2);
+    }
+}
+
+UniqueHandle start_ssh_with_standard_handles()
+{
+    const auto standard_input = inherit_standard_handle(STD_INPUT_HANDLE);
+    const auto standard_output = inherit_standard_handle(STD_OUTPUT_HANDLE);
+    const auto standard_error = inherit_standard_handle(STD_ERROR_HANDLE);
+
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = standard_input.get();
+    startup.hStdOutput = standard_output.get();
+    startup.hStdError = standard_error.get();
+
+    try {
+        return start_process(system_ssh_path(), command_line_arguments(), startup, TRUE, 0);
+    } catch (const std::system_error& error) {
+        report_ssh_launch_error(error);
+    }
+}
+
+} // namespace
+
+std::uint32_t run_system_ssh()
+{
+    if (!SetConsoleCtrlHandler(keep_waiting_on_interrupt, TRUE)) {
+        throw_windows_error("SetConsoleCtrlHandler");
+    }
+
+    const auto process = start_ssh_with_standard_handles();
+    return wait_for_ssh(process.get());
+}
+
+UniqueHandle start_ssh_in_pseudoconsole(HPCON pseudoconsole)
+{
+    try {
+        return start_in_pseudoconsole(pseudoconsole, system_ssh_path(), command_line_arguments());
+    } catch (const std::system_error& error) {
+        report_ssh_launch_error(error);
+    }
+}
+
+UniqueHandle start_console_mode_probe(HPCON pseudoconsole)
+{
+    std::wstring arguments = L" ";
+    arguments.append(console_mode_probe_argument);
+    return start_in_pseudoconsole(pseudoconsole, current_executable(), arguments);
+}
+
+int run_console_mode_probe()
+{
+    // The probe shares the SSH console so it can observe mode changes without reading input.
+    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    constexpr DWORD cooked = ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
+    constexpr DWORD interactive = ENABLE_WINDOW_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT;
+    DWORD mode = 0;
+    while (GetConsoleMode(input, &mode)) {
+        if ((mode & (cooked | interactive)) == interactive) {
+            return EXIT_SUCCESS;
+        }
+        Sleep(10);
+    }
+    return EXIT_FAILURE;
 }
 
 std::uint32_t wait_for_ssh(HANDLE process)

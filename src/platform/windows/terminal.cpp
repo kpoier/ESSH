@@ -124,7 +124,8 @@ DWORD dispatch_terminal_input(HANDLE pipe, TerminalOutput& output, std::string_v
     return ERROR_SUCCESS;
 }
 
-DWORD forward_input(HANDLE console, HANDLE pipe, TerminalOutput& output, std::stop_token stop)
+DWORD forward_input(HANDLE console, HANDLE pipe, TerminalOutput& output, HANDLE mode_probe,
+                    std::stop_token stop)
 {
     std::array<wchar_t, input_chunk_size + 1> wide{};
     std::array<char, input_utf8_capacity> utf8{};
@@ -168,6 +169,14 @@ DWORD forward_input(HANDLE console, HANDLE pipe, TerminalOutput& output, std::st
                                                    static_cast<int>(utf8.size()), nullptr, nullptr);
             if (length == 0) {
                 return GetLastError();
+            }
+            // Give a mode change just before the first prompt a chance to reach the probe.
+            if (mode_probe != nullptr && WaitForSingleObject(mode_probe, 20) == WAIT_OBJECT_0) {
+                DWORD exit_code = 0;
+                if (GetExitCodeProcess(mode_probe, &exit_code) && exit_code == 0) {
+                    escape_input.enable_shortcuts();
+                }
+                mode_probe = nullptr;
             }
             const auto help_requests = escape_input.append({utf8.data(), static_cast<std::size_t>(length)}, forwarded);
             const DWORD error = dispatch_terminal_input(pipe, output, forwarded, help_requests, stop);
@@ -275,9 +284,10 @@ public:
         output_ = std::jthread([this, pipe = std::move(output_pipe_.read)] {
             output_error_ = forward_output(pipe.get(), terminal_output_);
         });
+        auto probe = start_console_mode_probe(pseudoconsole_.get());
         const auto process = start_ssh_in_pseudoconsole(pseudoconsole_.get());
-        input_ = std::jthread([this, console_input](std::stop_token stop) {
-            input_error_ = forward_input(console_input, input_pipe_.write.get(), terminal_output_, stop);
+        input_ = std::jthread([this, console_input, probe = std::move(probe)](std::stop_token stop) {
+            input_error_ = forward_input(console_input, input_pipe_.write.get(), terminal_output_, probe.get(), stop);
         });
 
         const std::array handles{process.get(), input_.native_handle(), output_.native_handle()};

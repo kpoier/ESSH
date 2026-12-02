@@ -9,9 +9,12 @@
 namespace {
 
 bool check(std::string_view name, std::initializer_list<std::string_view> chunks,
-           std::string_view expected_output, std::size_t expected_help)
+           std::string_view expected_output, std::size_t expected_help, bool session_ready = true)
 {
     essh::EscapeInput input;
+    if (session_ready) {
+        input.enable_shortcuts();
+    }
     std::string forwarded;
     std::size_t help = 0;
     for (const auto chunk : chunks) {
@@ -30,9 +33,11 @@ bool check(std::string_view name, std::initializer_list<std::string_view> chunks
 int main()
 {
     bool success = true;
-    success &= check("authentication before blank Enter",
+    success &= check("authentication keeps all input before interactive mode",
                      {"yes\r\n", "~h-password\r", "~h\r", "\r", "~h"},
-                     "yes\r\n~h-password\r~h\r\r", 1);
+                     "yes\r\n~h-password\r~h\r\r~h", 0, false);
+    success &= check("help as first input at the prompt", {"~", "h"}, "", 1);
+    success &= check("help after a regular command", {"printf ok\r", "~h"}, "printf ok\r", 1);
     success &= check("split and repeated help", {"\r~", "h~h"}, "\r", 2);
     success &= check("mid-line tilde", {"\r", "echo ~", "h\r"}, "\recho ~h\r", 0);
     success &= check("native escapes and unknown escape",
@@ -40,8 +45,8 @@ int main()
     success &= check("split bracketed paste with a newline",
                      {"\r\x1b[2", "00~\r~", "h\r\x1b[20", "1~\r~h"},
                      "\r\x1b[200~\r~h\r\x1b[201~\r", 1);
-    success &= check("paste does not arm shortcuts", {"\x1b[200~\r\x1b[201~~h"},
-                     "\x1b[200~\r\x1b[201~~h", 0);
+    success &= check("paste cannot enable shortcuts during login", {"\x1b[200~\r\x1b[201~~h"},
+                     "\x1b[200~\r\x1b[201~~h", 0, false);
     success &= check("unrelated terminal sequence", {"\r\x1b[", "A\r~h"}, "\r\x1b[A\r", 1);
     success &= check("Win32 keys and releases",
                      {"\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_", "\x1b[0;0;12", "6;1;0;1_",
@@ -54,8 +59,8 @@ int main()
     success &= check("cursor reports around the first Enter",
                      {"\x1b[12;", "5R\r\x1b[13;1R~", "h"}, "\x1b[12;5R\r\x1b[13;1R", 1);
     success &= check("Win32 Return without a Unicode character",
-                     {"\x1b[13;28;0;1;0;1_", "\x1b[192;41;126;1;16;1_", "\x1b[72;35;104;1;0;1_"},
-                     "\x1b[13;28;0;1;0;1_", 1);
+                     {"echo ok", "\x1b[13;28;0;1;0;1_", "\x1b[192;41;126;1;16;1_", "\x1b[72;35;104;1;0;1_"},
+                     "echo ok\x1b[13;28;0;1;0;1_", 1);
     success &= check("IME composition event before a typed tilde",
                      {"\r\x1b[229;41;0;1;16;1_", "\x1b[231;0;126;1;0;1_", "h"},
                      "\r\x1b[229;41;0;1;16;1_", 1);
@@ -67,5 +72,7 @@ int main()
     success &= input.append("\x1b", forwarded) == 0 && forwarded.empty() && input.has_partial_key_sequence();
     input.flush_partial_key_sequence(forwarded);
     success &= forwarded == "\x1b" && !input.has_partial_key_sequence();
+    input.enable_shortcuts();
+    success &= input.append("~h", forwarded) == 1 && forwarded == "\x1b";
     return success ? 0 : 1;
 }

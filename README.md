@@ -38,7 +38,7 @@ ESSH 將參數與標準輸入、輸出和錯誤串流交給 OpenSSH，並回傳�
 
 ## 本地控制指令
 
-從專案根目錄用 `.\build\Debug\essh.exe homelab` 開啟互動式連線。登入後，在空白的遠端提示行按一次 Enter，再分別按 `~` 和 `h`。按下 `h` 時會立即顯示 `ESSH local commands`。看完說明後，可按 Enter 讓遠端 Shell 顯示新的提示行。
+從專案根目錄用 `.\build\Debug\essh.exe homelab` 開啟互動式連線。登入後，在第一個遠端提示行或一般指令結束後的行首，直接依序按 `~` 和 `h`。按下 `h` 時會立即顯示 `ESSH local commands`。看完說明後，可按 Enter 讓遠端 Shell 顯示新的提示行。
 
 OpenSSH 使用預設 Escape 字元時，`~?` 顯示原生說明，`~.` 斷開連線，`~~` 傳送一個 `~`。一般指令中的 `~h` 與帶有 bracketed paste 標記的貼上文字照常轉送。[OpenSSH Escape 指令](https://man.openbsd.org/ssh#ESCAPE_CHARACTERS)
 

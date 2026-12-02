@@ -8,6 +8,7 @@ namespace essh {
 
 class EscapeInput {
 public:
+    void enable_shortcuts();
     std::size_t append(std::string_view bytes, std::string& forwarded);
     bool has_partial_key_sequence() const { return !key_sequence_.empty(); }
     void flush_partial_key_sequence(std::string& forwarded);
@@ -23,7 +24,6 @@ private:
     std::size_t paste_marker_length_ = 0;
     bool pasting_ = false;
     bool at_line_start_ = true;
-    bool previous_was_cr_ = false;
     bool enabled_ = false;
 };
 
