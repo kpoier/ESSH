@@ -1,5 +1,6 @@
 #include "escape_input.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <optional>
@@ -9,6 +10,25 @@ namespace {
 
 constexpr std::size_t max_key_sequence = 64;
 constexpr std::size_t max_intervening_events = 512;
+constexpr unsigned vk_return = 0x0d;
+constexpr unsigned vk_process_key = 0xe5;
+
+bool decimal_digit(char byte)
+{
+    return byte >= '0' && byte <= '9';
+}
+
+bool cursor_position_report(std::string_view parameters)
+{
+    const auto separator = parameters.find(';');
+    if (separator == parameters.npos) {
+        return false;
+    }
+    const auto row = parameters.substr(0, separator);
+    const auto column = parameters.substr(separator + 1);
+    return !row.empty() && !column.empty() && std::ranges::all_of(row, decimal_digit)
+        && std::ranges::all_of(column, decimal_digit);
+}
 
 struct Win32Key {
     unsigned virtual_key;
@@ -42,10 +62,10 @@ std::optional<Win32Key> win32_key(std::string_view parameters)
     return std::nullopt;
 }
 
-bool modifier_key(unsigned key)
+bool non_character_key(unsigned key)
 {
     return (key >= 0x10 && key <= 0x12) || (key >= 0xa0 && key <= 0xa5)
-        || key == 0x14 || key == 0x90 || key == 0x91;
+        || key == 0x14 || key == 0x90 || key == 0x91 || key == vk_process_key;
 }
 
 bool alt_key(unsigned key)
@@ -57,8 +77,13 @@ char key_character(const Win32Key& key)
 {
     constexpr unsigned alt = 0x03;
     constexpr unsigned alt_gr = 0x09;
-    if (key.repeat_count != 1 || key.character > 0x7f
-        || ((key.control_state & alt) != 0 && (key.control_state & alt_gr) != alt_gr)) {
+    if ((key.control_state & alt) != 0 && (key.control_state & alt_gr) != alt_gr) {
+        return '\0';
+    }
+    if (key.virtual_key == vk_return && key.character == 0 && key.repeat_count != 0) {
+        return '\r';
+    }
+    if (key.repeat_count != 1 || key.character > 0x7f) {
         return '\0';
     }
     return static_cast<char>(key.character);
@@ -145,7 +170,7 @@ std::size_t EscapeInput::append(std::string_view bytes, std::string& forwarded)
             continue;
         }
         if (key_sequence_.size() >= 2) {
-            if (((byte >= '0' && byte <= '9') || byte == ';') && key_sequence_.size() < max_key_sequence) {
+            if ((decimal_digit(byte) || byte == ';') && key_sequence_.size() < max_key_sequence) {
                 key_sequence_.push_back(byte);
                 continue;
             }
@@ -154,7 +179,7 @@ std::size_t EscapeInput::append(std::string_view bytes, std::string& forwarded)
                 if (key.has_value()) {
                     key_sequence_.push_back(byte);
                     const bool alt_composition = alt_key(key->virtual_key) && key->character != 0;
-                    if ((!key->down && !alt_composition) || (key->character == 0 && modifier_key(key->virtual_key))) {
+                    if ((!key->down && !alt_composition) || (key->character == 0 && non_character_key(key->virtual_key))) {
                         forward_key_event(key_sequence_, forwarded);
                     } else {
                         help_requests += accept_key(key_character(*key), key_sequence_, forwarded);
@@ -163,7 +188,8 @@ std::size_t EscapeInput::append(std::string_view bytes, std::string& forwarded)
                     continue;
                 }
             }
-            if (key_sequence_.size() == 2 && (byte == 'I' || byte == 'O')) {
+            const bool focus_report = key_sequence_.size() == 2 && (byte == 'I' || byte == 'O');
+            if (focus_report || (byte == 'R' && cursor_position_report(std::string_view(key_sequence_).substr(2)))) {
                 key_sequence_.push_back(byte);
                 forward_key_event(key_sequence_, forwarded);
                 key_sequence_.clear();

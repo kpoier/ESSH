@@ -51,6 +51,16 @@ int main()
                      {"\r\x1b[0;0;126;1;0;1_", "\x1b[0;0;126;0;0;1_\x1b[0;0;63;1;0;1_"},
                      "\r\x1b[0;0;126;1;0;1_\x1b[0;0;126;0;0;1_\x1b[0;0;63;1;0;1_", 0);
     success &= check("focus reports do not change line start", {"\x1b[I\r\x1b[O~h"}, "\x1b[I\r\x1b[O", 1);
+    success &= check("cursor reports around the first Enter",
+                     {"\x1b[12;", "5R\r\x1b[13;1R~", "h"}, "\x1b[12;5R\r\x1b[13;1R", 1);
+    success &= check("Win32 Return without a Unicode character",
+                     {"\x1b[13;28;0;1;0;1_", "\x1b[192;41;126;1;16;1_", "\x1b[72;35;104;1;0;1_"},
+                     "\x1b[13;28;0;1;0;1_", 1);
+    success &= check("IME composition event before a typed tilde",
+                     {"\r\x1b[229;41;0;1;16;1_", "\x1b[231;0;126;1;0;1_", "h"},
+                     "\r\x1b[229;41;0;1;16;1_", 1);
+    success &= check("navigation still changes line start",
+                     {"\r\x1b[A~h", "\r~h"}, "\r\x1b[A~h\r", 1);
 
     essh::EscapeInput input;
     std::string forwarded;

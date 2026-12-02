@@ -1,6 +1,6 @@
 # ESSH（Enhanced SSH）
 
-ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定和認證方式。`v0.4.0` 可在互動式終端機使用本地說明指令。
+ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定和認證方式。自 `v0.4.0` 起，可在互動式終端機使用本地說明指令。
 
 ## 開發環境
 
@@ -38,7 +38,7 @@ ESSH 將參數與標準輸入、輸出和錯誤串流交給 OpenSSH，並回傳�
 
 ## 本地控制指令
 
-登入後，在空白的遠端提示行按一次 Enter，再依序輸入 `~` 和 `h`。輸入 `h` 時會直接顯示 `ESSH local commands`。看完說明後，可按 Enter 讓遠端 Shell 顯示新的提示行。
+從專案根目錄用 `.\build\Debug\essh.exe homelab` 開啟互動式連線。登入後，在空白的遠端提示行按一次 Enter，再分別按 `~` 和 `h`。按下 `h` 時會立即顯示 `ESSH local commands`。看完說明後，可按 Enter 讓遠端 Shell 顯示新的提示行。
 
 OpenSSH 使用預設 Escape 字元時，`~?` 顯示原生說明，`~.` 斷開連線，`~~` 傳送一個 `~`。一般指令中的 `~h` 與帶有 bracketed paste 標記的貼上文字照常轉送。[OpenSSH Escape 指令](https://man.openbsd.org/ssh#ESCAPE_CHARACTERS)
 
