@@ -17,12 +17,13 @@ ESSH 採用方案 A。Windows 端由 C++20 程式啟動系統內建的 OpenSSH�
 - [x] 比對 `ssh.exe` 和 ESSH 在相同參數下的結果，涵蓋含空格的引號參數、標準輸入、輸出和錯誤串流，以及結束碼 `0`、`7` 和 `255`。
 - [x] 在測試建置中模擬找不到系統 OpenSSH，確認標準錯誤串流顯示安裝提示，並回傳結束碼 `1`。
 
-## v0.3.0 互動式終端機
+## v0.3.0 互動式終端機（已驗證）
 
 使用者可以在互動式 SSH 工作階段使用 Tab 補全、方向鍵、全螢幕程式及視窗縮放。ESSH 透過 Windows ConPTY 轉送互動式輸入與輸出，非互動指令則沿用原有的標準串流轉送。[Microsoft ConPTY 說明](https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session)
 
-- [ ] 在 Windows Terminal 連到 Linux，驗證中文顯示、Tab 補全、方向鍵、`Ctrl+C` 和 `vim` 畫面。縮放視窗時，遠端終端機使用新的尺寸。
-- [ ] 正常登出、連線中斷或重新連線後，本機終端機可繼續輸入與顯示。含管線或重新導向的非互動命令保有原生 SSH 的行為。
+- [x] 用 Windows ConPTY 連到本機 WSL 的 Linux 測試主機，驗證中文顯示、Bash Tab 補全、方向鍵、`Ctrl+C`、Vim 畫面及遠端視窗尺寸更新。
+- [x] 驗證正常登出、用 OpenSSH 的 `~.` 斷線及重新連線。本機主控台在工作階段結束後恢復輸入與輸出模式。
+- [x] 比對 ESSH 與原生 SSH 執行非互動指令時的標準輸入管線、分開擷取的標準輸出和錯誤，以及遠端結束碼。
 
 ## v0.4.0 本地控制指令
 

@@ -1,7 +1,8 @@
 # 原始碼
 
-`main.cpp` 是 `essh` 的程式入口。它呼叫 Windows 程序啟動模組，等待 OpenSSH 結束，然後回傳結束碼。啟動器本身的錯誤會寫到標準錯誤串流。
+- `main.cpp` 是 `essh` 的程式入口。它依照呼叫方式選擇互動式終端機或直接啟動 OpenSSH，並回傳 OpenSSH 的結束碼。啟動器本身的錯誤會寫到標準錯誤串流。
+- `ssh_mode.cpp` 和 `ssh_mode.hpp` 判斷 SSH 參數是否要求互動式 Shell。這個判斷只用於選擇啟動方式，執行時仍把原始命令列交給 OpenSSH。
 
-- [`platform/`](platform/README.md) 放置平台專用的系統操作，包括 Windows OpenSSH 啟動器。
+- [`platform/`](platform/README.md) 放置 Windows OpenSSH 啟動器與 ConPTY 實作。
 
 使用範例見[專案根目錄的建置與執行說明](../README.md#建置與執行)。

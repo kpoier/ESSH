@@ -1,12 +1,17 @@
 #include "platform/windows/process.hpp"
+#include "platform/windows/terminal.hpp"
+#include "ssh_mode.hpp"
 
 #include <cstdlib>
 #include <exception>
 #include <iostream>
 
-int main()
+int wmain(int argc, wchar_t* argv[])
 {
     try {
+        if (essh::requests_ssh_shell({argv + 1, static_cast<std::size_t>(argc - 1)})) {
+            return static_cast<int>(essh::platform::windows::run_interactive_ssh());
+        }
         return static_cast<int>(essh::platform::windows::run_system_ssh());
     } catch (const std::exception& error) {
         std::cerr << "essh: " << error.what() << '\n';

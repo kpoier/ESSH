@@ -1,6 +1,6 @@
 # ESSH（Enhanced SSH）
 
-ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH。`v0.2.0` 可直接使用現有的 SSH 主機別名、設定和認證方式。
+ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定和認證方式。`v0.3.0` 透過 Windows ConPTY 提供互動式終端機。
 
 ## 開發環境
 
@@ -29,6 +29,12 @@ cmake --build build --config Debug
 ```
 
 ESSH 將參數與標準輸入、輸出和錯誤串流交給 OpenSSH，並回傳它的結束碼。在 PowerShell 可用 `$LASTEXITCODE` 查看，在 CMD 則可用 `echo %ERRORLEVEL%`。
+
+從 Windows Terminal 的 PowerShell 或 CMD 登入時，可在遠端 Bash 使用 Tab 補全、方向鍵、`Ctrl+C` 和 Vim。調整視窗大小時，ESSH 會同步遠端終端機的行列數。帶遠端指令的呼叫、`-T` 以及使用管線或重新導向的呼叫會直接交給 OpenSSH，保留個別的標準串流。
+
+```powershell
+.\build\Debug\essh.exe homelab "uname -s"
+```
 
 ## 專案目錄
 
