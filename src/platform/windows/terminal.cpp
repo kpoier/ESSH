@@ -6,6 +6,7 @@
 #include "process.hpp"
 #include "transfer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <condition_variable>
 #include <cstring>
@@ -61,6 +62,7 @@ class TerminalOutput {
 public:
     explicit TerminalOutput(HANDLE console) : console_(console) {}
     DWORD write(std::string_view text);
+    DWORD write_local_line(std::wstring_view text, std::size_t cursor);
     DWORD write_remote(std::string_view text);
     DWORD note_input();
     DWORD receive_report(const DirectoryReport& report);
@@ -73,6 +75,7 @@ public:
 
 private:
     DWORD write_locked(std::string_view text);
+    DWORD write_wide_locked(std::wstring_view text);
     DWORD cancel_query_locked();
     DWORD finish_echo_tail_locked();
     DirectoryQuery::Request start_directory_query_locked(std::string& command);
@@ -92,6 +95,62 @@ private:
     DirectoryEchoTail echo_tail_;
     std::optional<DirectoryQuery::Clock::time_point> echo_tail_deadline_;
 };
+
+bool high_surrogate(wchar_t character)
+{
+    return character >= 0xd800 && character <= 0xdbff;
+}
+
+bool low_surrogate(wchar_t character)
+{
+    return character >= 0xdc00 && character <= 0xdfff;
+}
+
+class ConsoleInput {
+public:
+    explicit ConsoleInput(HANDLE console) : console_(console) {}
+
+    std::wstring_view buffered() const { return {buffer_.data() + first_, end_ - first_}; }
+    void consume(std::size_t count) { first_ += count; }
+    DWORD wait_for_input(DWORD timeout) const { return WaitForSingleObject(console_, timeout); }
+    DWORD fill(std::stop_token stop);
+    void discard();
+
+private:
+    HANDLE console_;
+    std::array<wchar_t, input_chunk_size + 1> buffer_{};
+    std::size_t first_ = 0;
+    std::size_t end_ = 0;
+    wchar_t pending_high_ = 0;
+};
+
+DWORD ConsoleInput::fill(std::stop_token stop)
+{
+    while (buffered().empty() && !stop.stop_requested()) {
+        first_ = end_ = 0;
+        const DWORD prefix = pending_high_ != 0 ? 1 : 0;
+        buffer_.front() = std::exchange(pending_high_, L'\0');
+        DWORD count = 0;
+        if (!ReadConsoleW(console_, buffer_.data() + prefix, input_chunk_size, &count, nullptr)) {
+            return stop.stop_requested() ? ERROR_SUCCESS : GetLastError();
+        }
+        if (count == 0) {
+            break;
+        }
+        end_ = prefix + count;
+        if (high_surrogate(buffer_[end_ - 1])) {
+            pending_high_ = buffer_[--end_];
+        }
+    }
+    return ERROR_SUCCESS;
+}
+
+void ConsoleInput::discard()
+{
+    first_ = end_ = 0;
+    pending_high_ = 0;
+    FlushConsoleInputBuffer(console_);
+}
 
 class ConsoleMode {
 public:
@@ -194,12 +253,55 @@ DWORD dispatch_terminal_input(HANDLE pipe, TerminalOutput& output, const EscapeI
     return ERROR_SUCCESS;
 }
 
-DWORD forward_input(HANDLE console, HANDLE pipe, TerminalOutput& output, HANDLE mode_probe, const SshShell& shell,
+std::optional<std::wstring> read_local_line(ConsoleInput& console, LocalLineInput& line, TerminalOutput& output,
+                                           std::string_view prompt, std::stop_token stop)
+{
+    if (stop.stop_requested()) {
+        return std::nullopt;
+    }
+    if (const DWORD error = output.write(std::string(prompt) + "\r\n"); error != ERROR_SUCCESS) {
+        throw_windows_error("Displaying the local transfer prompt", error);
+    }
+    while (!stop.stop_requested()) {
+        if (const DWORD error = console.fill(stop); error != ERROR_SUCCESS) {
+            throw_windows_error("Reading local transfer input", error);
+        }
+        const auto buffered = console.buffered();
+        if (buffered.empty() || stop.stop_requested()) {
+            return std::nullopt;
+        }
+        auto result = LocalLineInput::Result::unchanged;
+        bool changed = false;
+        std::size_t consumed = 0;
+        for (const wchar_t character : buffered) {
+            ++consumed;
+            result = line.append(character);
+            if (result == LocalLineInput::Result::cancelled || result == LocalLineInput::Result::submitted) {
+                break;
+            }
+            changed |= result == LocalLineInput::Result::changed;
+        }
+        console.consume(consumed);
+        if (changed || result == LocalLineInput::Result::submitted) {
+            const auto cursor = result == LocalLineInput::Result::submitted ? line.text().size() : line.cursor();
+            if (const DWORD error = output.write_local_line(line.text(), cursor); error != ERROR_SUCCESS) {
+                throw_windows_error("Displaying local transfer input", error);
+            }
+        }
+        if (result == LocalLineInput::Result::cancelled || result == LocalLineInput::Result::submitted) {
+            if (const DWORD error = output.write("\r\n"); error != ERROR_SUCCESS) {
+                throw_windows_error("Finishing local transfer input", error);
+            }
+            return result == LocalLineInput::Result::submitted ? std::optional(line.take_line()) : std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+DWORD forward_input(HANDLE console_handle, HANDLE pipe, TerminalOutput& output, HANDLE mode_probe, const SshShell& shell,
                     std::stop_token stop)
 {
-    std::array<wchar_t, input_chunk_size + 1> wide{};
-    std::array<char, input_utf8_capacity> utf8{};
-    DWORD pending = 0;
+    ConsoleInput console(console_handle);
     EscapeInput escape_input;
     EscapeInputResult input;
     input.forwarded.reserve(input_utf8_capacity);
@@ -208,9 +310,9 @@ DWORD forward_input(HANDLE console, HANDLE pipe, TerminalOutput& output, HANDLE 
         input.forwarded.clear();
         input.commands.clear();
         input.forwarded_keystroke = false;
-        if (escape_input.has_partial_key_sequence()) {
+        if (escape_input.has_partial_key_sequence() && console.buffered().empty()) {
             // A standalone Escape must still reach programs such as Vim promptly.
-            const DWORD ready = WaitForSingleObject(console, 20);
+            const DWORD ready = console.wait_for_input(20);
             if (ready == WAIT_FAILED) {
                 return stop.stop_requested() ? ERROR_SUCCESS : GetLastError();
             }
@@ -223,71 +325,81 @@ DWORD forward_input(HANDLE console, HANDLE pipe, TerminalOutput& output, HANDLE 
                 continue;
             }
         }
-        DWORD count = 0;
-        if (!ReadConsoleW(console, wide.data() + pending, input_chunk_size, &count, nullptr)) {
-            const DWORD error = GetLastError();
-            return stop.stop_requested() ? ERROR_SUCCESS : error;
+        if (const DWORD error = console.fill(stop); error != ERROR_SUCCESS) {
+            return error;
         }
-        if (count == 0 || stop.stop_requested()) {
+        const auto wide = console.buffered();
+        if (wide.empty() || stop.stop_requested()) {
             break;
         }
 
-        count += pending;
-        const wchar_t last = wide[count - 1];
-        pending = last >= 0xd800 && last <= 0xdbff ? 1 : 0;
-        const auto complete = static_cast<int>(count - pending);
-        if (complete != 0) {
-            const int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), complete, utf8.data(),
-                                                   static_cast<int>(utf8.size()), nullptr, nullptr);
-            if (length == 0) {
-                return GetLastError();
+        // Give a mode change just before the first prompt a chance to reach the probe.
+        if (mode_probe != nullptr && WaitForSingleObject(mode_probe, 20) == WAIT_OBJECT_0) {
+            DWORD exit_code = 0;
+            if (GetExitCodeProcess(mode_probe, &exit_code) && exit_code == 0) {
+                escape_input.enable_shortcuts();
             }
-            // Give a mode change just before the first prompt a chance to reach the probe.
-            if (mode_probe != nullptr && WaitForSingleObject(mode_probe, 20) == WAIT_OBJECT_0) {
-                DWORD exit_code = 0;
-                if (GetExitCodeProcess(mode_probe, &exit_code) && exit_code == 0) {
-                    escape_input.enable_shortcuts();
+            mode_probe = nullptr;
+        }
+        std::optional<LocalCommand> transfer;
+        std::size_t consumed = 0;
+        while (consumed < wide.size()) {
+            const auto character = wide[consumed];
+            if (character < 0x80) {
+                const auto byte = static_cast<char>(character);
+                escape_input.append({&byte, 1}, input);
+                ++consumed;
+            } else {
+                const auto begin = consumed++;
+                while (consumed < wide.size() && wide[consumed] >= 0x80) {
+                    ++consumed;
                 }
-                mode_probe = nullptr;
-            }
-            std::optional<LocalCommand> transfer;
-            for (int index = 0; index < length; ++index) {
-                escape_input.append({utf8.data() + index, 1}, input);
-                if (!input.commands.empty()
-                    && (input.commands.back() == LocalCommand::upload || input.commands.back() == LocalCommand::download)) {
-                    transfer = input.commands.back();
-                    input.commands.pop_back();
-                    // Bytes already read after the shortcut belong neither to the SSH prompt nor to a local field.
-                    pending = 0;
-                    break;
+                std::array<char, input_utf8_capacity> utf8{};
+                const int length = WideCharToMultiByte(CP_UTF8, 0, wide.data() + begin,
+                    static_cast<int>(consumed - begin), utf8.data(), static_cast<int>(utf8.size()), nullptr, nullptr);
+                if (length == 0) {
+                    return GetLastError();
                 }
+                escape_input.append({utf8.data(), static_cast<std::size_t>(length)}, input);
             }
-            DWORD error = dispatch_terminal_input(pipe, output, input, stop);
-            if (error == ERROR_SUCCESS && transfer && !stop.stop_requested()) {
-                const TransferTerminal terminal{
-                    console,
-                    [&output](std::string_view text) {
-                        if (const DWORD status = output.write(text); status != ERROR_SUCCESS) {
-                            throw_windows_error("Displaying transfer status", status);
-                        }
-                    },
-                    [&output, pipe, stop] { return output.query_transfer_directory(pipe, stop); }
-                };
-                run_transfer(*transfer == LocalCommand::upload, shell, terminal, stop);
-                if (!stop.stop_requested()) {
-                    // Input typed while the independent process was running stays local.
-                    FlushConsoleInputBuffer(console);
-                    if (output.prompt_ready()) {
-                        error = write_ssh_input(pipe, "\r", stop);
-                    }
-                }
-            }
-            if (error != ERROR_SUCCESS) {
-                return stop.stop_requested() || pipe_closed(error) ? ERROR_SUCCESS : error;
+            if (!input.commands.empty()
+                && (input.commands.back() == LocalCommand::upload || input.commands.back() == LocalCommand::download)) {
+                transfer = input.commands.back();
+                input.commands.pop_back();
+                break;
             }
         }
-        if (pending != 0) {
-            wide.front() = last;
+        console.consume(consumed);
+        DWORD error = dispatch_terminal_input(pipe, output, input, stop);
+        if (error == ERROR_SUCCESS && transfer && !stop.stop_requested()) {
+            // The first local prompt starts with any unread input from the same console read.
+            LocalLineInput local_line;
+            const TransferTerminal terminal{
+                [&output](std::string_view text) {
+                    if (const DWORD status = output.write(text); status != ERROR_SUCCESS) {
+                        throw_windows_error("Displaying transfer status", status);
+                    }
+                },
+                [&console, &local_line, &output, stop](std::string_view prompt) {
+                    return read_local_line(console, local_line, output, prompt, stop);
+                },
+                [&console, &local_line] {
+                    console.discard();
+                    local_line = LocalLineInput{};
+                },
+                [&output, pipe, stop] { return output.query_transfer_directory(pipe, stop); }
+            };
+            run_transfer(*transfer == LocalCommand::upload, shell, terminal, stop);
+            if (!stop.stop_requested()) {
+                // Input typed while the independent process was running stays local.
+                console.discard();
+                if (output.prompt_ready()) {
+                    error = write_ssh_input(pipe, "\r", stop);
+                }
+            }
+        }
+        if (error != ERROR_SUCCESS) {
+            return stop.stop_requested() || pipe_closed(error) ? ERROR_SUCCESS : error;
         }
     }
 
@@ -317,6 +429,56 @@ DWORD TerminalOutput::write(std::string_view utf8)
     return write_locked(utf8);
 }
 
+DWORD TerminalOutput::write_local_line(std::wstring_view text, std::size_t cursor)
+{
+    const std::lock_guard lock(mutex_);
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (!GetConsoleScreenBufferInfo(console_, &info)) {
+        return GetLastError();
+    }
+    // Keep the editable field on one row, with room for wide characters at the edge.
+    const auto columns = static_cast<std::size_t>(std::max<SHORT>(2, info.dwSize.X));
+    const bool ascii = std::ranges::all_of(text, [](wchar_t character) { return character < 0x80; });
+    const auto capacity = ascii ? columns - 1 : std::max<std::size_t>(1, (columns - 1) / 2);
+    std::size_t start = cursor > capacity ? cursor - capacity : 0;
+    if (start < text.size() && low_surrogate(text[start])) {
+        ++start;
+    }
+    auto end = std::min(text.size(), start + capacity);
+    if (end > cursor && high_surrogate(text[end - 1])) {
+        --end;
+    }
+
+    DWORD error = write_locked("\r\x1b[2K");
+    if (error == ERROR_SUCCESS) {
+        error = write_wide_locked(text.substr(start, cursor - start));
+    }
+    if (error != ERROR_SUCCESS || end == cursor) {
+        return error;
+    }
+    if (!GetConsoleScreenBufferInfo(console_, &info)) {
+        return GetLastError();
+    }
+    error = write_wide_locked(text.substr(cursor, end - cursor));
+    return error == ERROR_SUCCESS && !SetConsoleCursorPosition(console_, info.dwCursorPosition)
+        ? GetLastError() : error;
+}
+
+DWORD TerminalOutput::write_wide_locked(std::wstring_view text)
+{
+    while (!text.empty()) {
+        DWORD written = 0;
+        if (!WriteConsoleW(console_, text.data(), static_cast<DWORD>(text.size()), &written, nullptr)) {
+            return GetLastError();
+        }
+        if (written == 0) {
+            return ERROR_WRITE_FAULT;
+        }
+        text.remove_prefix(written);
+    }
+    return ERROR_SUCCESS;
+}
+
 DWORD TerminalOutput::write_locked(std::string_view utf8)
 {
     if (utf8.empty()) {
@@ -332,16 +494,9 @@ DWORD TerminalOutput::write_locked(std::string_view utf8)
         if (length == 0) {
             return GetLastError();
         }
-        std::wstring_view remaining(wide.data(), static_cast<std::size_t>(length));
-        while (!remaining.empty()) {
-            DWORD written = 0;
-            if (!WriteConsoleW(console_, remaining.data(), static_cast<DWORD>(remaining.size()), &written, nullptr)) {
-                return GetLastError();
-            }
-            if (written == 0) {
-                return ERROR_WRITE_FAULT;
-            }
-            remaining.remove_prefix(written);
+        if (const DWORD error = write_wide_locked({wide.data(), static_cast<std::size_t>(length)});
+            error != ERROR_SUCCESS) {
+            return error;
         }
         utf8.remove_prefix(bytes);
     }

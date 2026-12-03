@@ -12,61 +12,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-class LocalInputMode {
-public:
-    explicit LocalInputMode(HANDLE console) : console_(console)
-    {
-        if (!GetConsoleMode(console_, &previous_)
-            || !SetConsoleMode(console_, (previous_ & ~ENABLE_VIRTUAL_TERMINAL_INPUT)
-                                          | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT)) {
-            throw_windows_error("Setting console mode for local transfer input");
-        }
-    }
-
-    ~LocalInputMode() { SetConsoleMode(console_, previous_); }
-    LocalInputMode(const LocalInputMode&) = delete;
-    LocalInputMode& operator=(const LocalInputMode&) = delete;
-
-private:
-    HANDLE console_;
-    DWORD previous_;
-};
-
-std::wstring read_line(const TransferTerminal& terminal, std::string_view prompt, std::stop_token stop)
-{
-    if (stop.stop_requested()) {
-        return {};
-    }
-    const LocalInputMode mode(terminal.input);
-    terminal.write(prompt);
-    std::wstring line;
-    std::array<wchar_t, 256> buffer{};
-    while (!stop.stop_requested()) {
-        DWORD count = 0;
-        if (!ReadConsoleW(terminal.input, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr)) {
-            if (stop.stop_requested()) {
-                return {};
-            }
-            throw_windows_error("Reading local transfer input");
-        }
-        const std::wstring_view chunk(buffer.data(), count);
-        const auto end = chunk.find_first_of(L"\r\n");
-        line.append(chunk.substr(0, end));
-        if (line.size() > 32767) {
-            throw std::runtime_error("Path is too long");
-        }
-        if (count == 0 || end != chunk.npos) {
-            break;
-        }
-    }
-    for (const wchar_t character : line) {
-        if (character < L' ' || character == 0x7f) {
-            throw std::runtime_error("Transfer input contains a control character");
-        }
-    }
-    return line;
-}
-
 std::string utf8(std::wstring_view text)
 {
     if (text.empty()) {
@@ -116,8 +61,7 @@ fs::path local_path(std::wstring_view input)
     return fs::absolute(input);
 }
 
-std::optional<std::wstring> remote_path(const TransferTerminal& terminal, std::wstring path, bool upload,
-                                        std::stop_token stop)
+std::optional<std::wstring> remote_path(const TransferTerminal& terminal, std::wstring path, bool upload)
 {
     if (path.starts_with(L'/')) {
         return path;
@@ -130,16 +74,16 @@ std::optional<std::wstring> remote_path(const TransferTerminal& terminal, std::w
         return absolute + path;
     }
 
-    path = read_line(terminal, upload
+    auto fallback = terminal.read_line(upload
         ? "\r\nESSH could not read the current directory. Remote absolute directory (Enter cancels): "
-        : "\r\nESSH could not read the current directory. Remote absolute file (Enter cancels): ", stop);
-    if (path.empty()) {
+        : "\r\nESSH could not read the current directory. Remote absolute file (Enter cancels): ");
+    if (!fallback || fallback->empty()) {
         return std::nullopt;
     }
-    if (!path.starts_with(L'/')) {
+    if (!fallback->starts_with(L'/')) {
         throw std::runtime_error("Remote absolute paths must start with /");
     }
-    return path;
+    return fallback;
 }
 
 std::wstring scp_remote_path(std::wstring_view host, std::wstring_view path, bool download)
@@ -208,13 +152,13 @@ private:
 };
 
 bool confirm(const TransferTerminal& terminal, std::wstring_view source, std::wstring_view destination,
-             std::string_view warning, std::stop_token stop)
+             std::string_view warning)
 {
     terminal.write("\r\n  From: " + display_remote_directory(utf8(source))
         + "\r\n    To: " + display_remote_directory(utf8(destination)) + "\r\n");
     terminal.write(warning);
-    FlushConsoleInputBuffer(terminal.input);
-    const auto answer = read_line(terminal, "Proceed? [y/N] ", stop);
+    terminal.discard_input();
+    const auto answer = terminal.read_line("Proceed? [y/N] ");
     return answer == L"y" || answer == L"Y";
 }
 
@@ -236,22 +180,25 @@ void report_diagnostics(const TransferTerminal& terminal, std::string_view diagn
 
 bool upload_file(const SshShell& shell, const TransferTerminal& terminal, std::stop_token stop, ScpResult& result)
 {
-    const auto input = read_line(terminal, "\r\nESSH upload. Local file (Enter cancels): ", stop);
-    if (input.empty()) {
+    const auto input = terminal.read_line("\r\nESSH upload. Local file (Enter cancels): ");
+    if (!input || input->empty()) {
         return false;
     }
-    const auto source = local_path(input);
+    const auto source = local_path(*input);
     if (!fs::is_regular_file(source)) {
         throw std::runtime_error("Local source is missing or is not a regular file");
     }
-    const auto directory = remote_path(terminal,
-        read_line(terminal, "Remote directory (Enter uses the current directory): ", stop), true, stop);
+    auto target = terminal.read_line("Remote directory (Enter uses the current directory): ");
+    if (!target) {
+        return false;
+    }
+    const auto directory = remote_path(terminal, std::move(*target), true);
     if (!directory || stop.stop_requested()) {
         return false;
     }
     const auto folder = *directory + (directory->ends_with(L'/') ? L"" : L"/");
     if (!confirm(terminal, source.native(), shell.transfer_host + L':' + folder + source.filename().native(),
-                 "A remote file with the same name may be overwritten.\r\n", stop)) {
+                 "A remote file with the same name may be overwritten.\r\n")) {
         return false;
     }
     terminal.write("ESSH uploading...\r\n");
@@ -262,11 +209,11 @@ bool upload_file(const SshShell& shell, const TransferTerminal& terminal, std::s
 
 bool download_file(const SshShell& shell, const TransferTerminal& terminal, std::stop_token stop, ScpResult& result)
 {
-    auto input = read_line(terminal, "\r\nESSH download. Remote file (Enter cancels): ", stop);
-    if (input.empty()) {
+    auto input = terminal.read_line("\r\nESSH download. Remote file (Enter cancels): ");
+    if (!input || input->empty()) {
         return false;
     }
-    const auto remote = remote_path(terminal, std::move(input), false, stop);
+    const auto remote = remote_path(terminal, std::move(*input), false);
     if (!remote) {
         return false;
     }
@@ -276,13 +223,13 @@ bool download_file(const SshShell& shell, const TransferTerminal& terminal, std:
     }
     const bool default_name = name.find_first_of(L"<>:\"\\|?*") == name.npos
         && !name.ends_with(L'.') && !name.ends_with(L' ');
-    const auto local = read_line(terminal, default_name
+    const auto local = terminal.read_line(default_name
         ? "\r\nLocal file (Enter saves in the current Windows directory): "
-        : "\r\nLocal file (choose a Windows file name, Enter cancels): ", stop);
-    if (local.empty() && !default_name) {
+        : "\r\nLocal file (choose a Windows file name, Enter cancels): ");
+    if (!local || (local->empty() && !default_name)) {
         return false;
     }
-    const auto destination = local_path(local.empty() ? name : local);
+    const auto destination = local_path(local->empty() ? name : *local);
     const auto status = fs::symlink_status(destination);
     const bool replace = fs::exists(status);
     if (replace && !fs::is_regular_file(status)) {
@@ -293,7 +240,7 @@ bool download_file(const SshShell& shell, const TransferTerminal& terminal, std:
     }
     const auto source = shell.transfer_host + L':' + *remote;
     if (!confirm(terminal, source, destination.native(),
-                 replace ? "The existing local file will be overwritten.\r\n" : "", stop)) {
+                 replace ? "The existing local file will be overwritten.\r\n" : "")) {
         return false;
     }
     terminal.write("ESSH downloading...\r\n");

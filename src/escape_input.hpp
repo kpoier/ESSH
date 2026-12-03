@@ -36,4 +36,31 @@ private:
     bool enabled_ = false;
 };
 
+class LocalLineInput {
+public:
+    enum class Result { unchanged, changed, submitted, cancelled };
+
+    Result append(wchar_t character);
+    std::wstring_view text() const { return text_; }
+    std::size_t cursor() const { return cursor_; }
+    std::wstring take_line();
+
+private:
+    enum class Key { left, right, home, end, erase, backspace };
+
+    Result accept(wchar_t character, unsigned repeat);
+    Result edit(Key key);
+    Result scan(wchar_t character, unsigned repeat, bool wire);
+    Result finish_sequence(std::string_view sequence, char final, bool wire);
+
+    std::wstring text_;
+    std::size_t cursor_ = 0;
+    std::string sequence_;
+    std::string decoded_sequence_;
+    wchar_t high_surrogate_ = 0;
+    bool skip_lf_ = false;
+    bool pasting_ = false;
+    bool pasted_newline_ = false;
+};
+
 } // namespace essh

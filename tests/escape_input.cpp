@@ -28,6 +28,15 @@ bool check(std::string_view name, std::initializer_list<std::string_view> chunks
     return true;
 }
 
+essh::LocalLineInput::Result local_keys(essh::LocalLineInput& line, std::wstring_view keys)
+{
+    auto result = essh::LocalLineInput::Result::unchanged;
+    for (const wchar_t character : keys) {
+        result = line.append(character);
+    }
+    return result;
+}
+
 } // namespace
 
 int main()
@@ -85,6 +94,27 @@ int main()
     input.append("u~\x1b[68;32;100;1;0;1_echo ~u\r\x1b[200~~d\x1b[201~", result);
     success &= result.commands == std::vector{essh::LocalCommand::upload, essh::LocalCommand::download};
     success &= result.forwarded == "\recho ~u\r\x1b[200~~d\x1b[201~";
+
+    using LineResult = essh::LocalLineInput::Result;
+    essh::LocalLineInput line;
+    local_keys(line, L"\x1b[68;32;100;0;0;1_\x1b[I\x1b[12;50R\x1b[70;33;102;1;0;1_");
+    local_keys(line, L"\x1b[70;33;102;0;0;1_\x1b[");
+    success &= local_keys(line, L"0;0;28204;1;0;1_ name.txt\x1b[13;28;0;1;0;1_") == LineResult::submitted;
+    success &= line.take_line() == L"f\u6e2c name.txt";
+    success &= local_keys(line, L"\x1b[13;28;13;0;0;1_\n") == LineResult::unchanged;
+    success &= local_keys(line, L"\x1b[200~first file\r\nsecond file\x1b[201~") == LineResult::unchanged;
+    success &= line.text() == L"first file" && line.append(L'\r') == LineResult::submitted;
+    success &= line.take_line() == L"first file";
+    local_keys(line, L"\x1b[0;0;27;1;0;1_\x1b[0;0;91;1;0;1_\x1b[0;0;50;1;0;1_00~");
+    local_keys(line, L"nested\rignored\x1b[0;0;27;1;0;1_[201~");
+    success &= line.text() == L"nested" && line.append(L'\r') == LineResult::submitted;
+    success &= line.take_line() == L"nested";
+    local_keys(line, L"ac\x1b[D" L"b\x1b[F");
+    line.append(static_cast<wchar_t>(0xd83d));
+    line.append(static_cast<wchar_t>(0xde00));
+    local_keys(line, L"\b\x1b[36;0;0;1;0;1_\x1b[3~");
+    success &= line.text() == L"bc" && line.cursor() == 0;
+    success &= local_keys(line, L"\x1b[67;46;0;1;8;1_") == LineResult::cancelled;
     if (!success) {
         std::cerr << "Unexpected terminal input or local command\n";
     }

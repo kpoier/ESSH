@@ -4,6 +4,7 @@
 #include <array>
 #include <charconv>
 #include <optional>
+#include <utility>
 
 namespace essh {
 namespace {
@@ -217,6 +218,197 @@ void EscapeInput::append(std::string_view bytes, EscapeInputResult& result)
             accept_key(byte, {&byte, 1}, result);
         }
     }
+}
+
+namespace {
+
+bool high_surrogate(wchar_t character)
+{
+    return character >= 0xd800 && character <= 0xdbff;
+}
+
+bool low_surrogate(wchar_t character)
+{
+    return character >= 0xdc00 && character <= 0xdfff;
+}
+
+} // namespace
+
+LocalLineInput::Result LocalLineInput::append(wchar_t character)
+{
+    return scan(character, 1, true);
+}
+
+LocalLineInput::Result LocalLineInput::scan(wchar_t character, unsigned repeat, bool wire)
+{
+    // ConPTY can deliver VT sequences as individual Win32 Unicode key events.
+    auto& sequence = wire ? sequence_ : decoded_sequence_;
+    if (sequence.size() == 1 && (character == L'[' || character == L'O')) {
+        sequence += static_cast<char>(character);
+        return Result::unchanged;
+    }
+    if (sequence.size() >= 2 && character >= 0x20 && character <= 0x3f) {
+        if (sequence.size() < max_key_sequence) {
+            sequence += static_cast<char>(character);
+        }
+        return Result::unchanged;
+    }
+    if (sequence.size() >= 2 && character >= 0x40 && character <= 0x7e) {
+        const std::string complete = std::exchange(sequence, {});
+        return finish_sequence(complete, static_cast<char>(character), wire);
+    }
+    sequence.clear();
+    if (character == L'\x1b') {
+        sequence = "\x1b";
+        return Result::unchanged;
+    }
+    return wire ? scan(character, repeat, false) : accept(character, repeat);
+}
+
+LocalLineInput::Result LocalLineInput::finish_sequence(std::string_view sequence, char final, bool wire)
+{
+    const auto parameters = sequence.substr(2);
+    if (wire && sequence[1] == '[' && final == '_' && sequence.size() < max_key_sequence) {
+        const auto key = win32_key(parameters);
+        if (!key || (!key->down && !alt_key(key->virtual_key)) || key->repeat_count == 0) {
+            return Result::unchanged;
+        }
+        if (key->virtual_key == vk_return) {
+            return scan(L'\r', 1, false);
+        }
+        constexpr unsigned control = 0x0c;
+        if (!pasting_ && key->virtual_key == 'C' && (key->control_state & control) != 0) {
+            return Result::cancelled;
+        }
+        if (key->character != 0 && key->character <= 0xffff) {
+            return scan(static_cast<wchar_t>(key->character), key->repeat_count, false);
+        }
+        if (!pasting_) {
+            switch (key->virtual_key) {
+            case 0x08: return edit(Key::backspace);
+            case 0x23: return edit(Key::end);
+            case 0x24: return edit(Key::home);
+            case 0x25: return edit(Key::left);
+            case 0x27: return edit(Key::right);
+            case 0x2e: return edit(Key::erase);
+            }
+        }
+        return Result::unchanged;
+    }
+    if (final == '~' && (parameters == "200" || parameters == "201")) {
+        pasting_ = parameters == "200";
+        pasted_newline_ = false;
+        return Result::unchanged;
+    }
+    if (pasting_) {
+        return Result::unchanged;
+    }
+    switch (final) {
+    case 'D': return edit(Key::left);
+    case 'C': return edit(Key::right);
+    case 'H': return edit(Key::home);
+    case 'F': return edit(Key::end);
+    case '~':
+        if (parameters == "1" || parameters == "7") {
+            return edit(Key::home);
+        }
+        if (parameters == "4" || parameters == "8") {
+            return edit(Key::end);
+        }
+        if (parameters == "3") {
+            return edit(Key::erase);
+        }
+        break;
+    }
+    return Result::unchanged;
+}
+
+LocalLineInput::Result LocalLineInput::accept(wchar_t character, unsigned repeat)
+{
+    const bool skip_lf = std::exchange(skip_lf_, false);
+    if (character == L'\r' || character == L'\n') {
+        if (pasting_) {
+            pasted_newline_ = true;
+            return Result::unchanged;
+        }
+        skip_lf_ = character == L'\r';
+        return character == L'\n' && skip_lf ? Result::unchanged : Result::submitted;
+    }
+    if (character == L'\x03' && !pasting_) {
+        return Result::cancelled;
+    }
+    if (pasted_newline_) {
+        return Result::unchanged;
+    }
+    if ((character == L'\b' || character == 0x7f) && !pasting_) {
+        const std::size_t original_size = text_.size();
+        for (unsigned count = 0; count < repeat && cursor_ != 0; ++count) {
+            edit(Key::backspace);
+        }
+        return text_.size() == original_size ? Result::unchanged : Result::changed;
+    }
+    if (character < L' ' || (character >= 0x7f && character <= 0x9f)) {
+        return Result::unchanged;
+    }
+
+    const wchar_t high = std::exchange(high_surrogate_, L'\0');
+    if (high_surrogate(character)) {
+        high_surrogate_ = character;
+        return Result::unchanged;
+    }
+    if (low_surrogate(character) && high == 0) {
+        return Result::unchanged;
+    }
+    constexpr std::size_t line_limit = 32767;
+    const bool pair = low_surrogate(character);
+    const std::size_t count = std::min<std::size_t>(repeat, (line_limit - text_.size()) / (pair ? 2 : 1));
+    if (count != repeat) {
+        return Result::cancelled;
+    }
+    if (pair) {
+        std::wstring pairs;
+        pairs.reserve(count * 2);
+        for (std::size_t index = 0; index < count; ++index) {
+            pairs.append({high, character});
+        }
+        text_.insert(cursor_, pairs);
+        cursor_ += pairs.size();
+    } else {
+        text_.insert(cursor_, count, character);
+        cursor_ += count;
+    }
+    return Result::changed;
+}
+
+LocalLineInput::Result LocalLineInput::edit(Key key)
+{
+    auto previous = cursor_;
+    if (previous > 0) {
+        --previous;
+        if (low_surrogate(text_[previous])) {
+            --previous;
+        }
+    }
+    auto next = cursor_;
+    if (next < text_.size()) {
+        next += high_surrogate(text_[next]) ? 2 : 1;
+    }
+    switch (key) {
+    case Key::left: cursor_ = previous; break;
+    case Key::right: cursor_ = next; break;
+    case Key::home: cursor_ = 0; break;
+    case Key::end: cursor_ = text_.size(); break;
+    case Key::erase: text_.erase(cursor_, next - cursor_); break;
+    case Key::backspace: text_.erase(previous, cursor_ - previous); cursor_ = previous; break;
+    }
+    return Result::changed;
+}
+
+std::wstring LocalLineInput::take_line()
+{
+    cursor_ = 0;
+    high_surrogate_ = 0;
+    return std::exchange(text_, {});
 }
 
 } // namespace essh

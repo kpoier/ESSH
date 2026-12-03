@@ -2,7 +2,7 @@
 
 - `process.cpp` 和 `process.hpp` 透過 `CreateProcessW` 啟動系統目錄中的 `OpenSSH\ssh.exe`。直接啟動使用原始命令列和三個標準串流。互動式 ConPTY 啟動也使用原始命令列，沿用 OpenSSH 的登入流程。[CreateProcessW 文件](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw)
 - `terminal.cpp` 和 `terminal.hpp` 提供 `run_interactive_ssh()`。它使用 ConPTY 轉送 Unicode 輸入和終端輸出，並同步視窗尺寸。收到 `~p` 時，ESSH 依主控台上已呈現的 Bash 提示行判斷是否可送出查詢。輸出按 OSC 7 回覆的位置切開，對應的回顯會在成功時略過。終端機結束時讀完剩餘輸出，再還原本機模式。[ConPTY 文件](https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session)
-- `transfer.cpp` 和 `transfer.hpp` 處理 `~u` 與 `~d` 的本地輸入、遠端路徑查詢及傳輸確認。下載先寫入目的資料夾內的暫存檔，成功後才移到使用者確認的路徑。
+- `transfer.cpp` 和 `transfer.hpp` 處理 `~u` 與 `~d` 的遠端路徑查詢及傳輸確認，本地提示接續讀取 `terminal.cpp` 已讀入的主控台資料。下載先寫入目的資料夾內的暫存檔，成功後才移到使用者確認的路徑。
 - `process.cpp` 的 `run_system_scp()` 以非互動模式執行系統的 `scp.exe`，透過 SFTP 傳輸。它帶入連線設定、擷取錯誤訊息，並在主工作階段結束時停止傳輸程序。
 - `win32.hpp` 提供共用的 Win32 控制代碼自動釋放及錯誤回報。
 
