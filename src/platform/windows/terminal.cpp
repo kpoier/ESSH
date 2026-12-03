@@ -3,6 +3,7 @@
 #include "../../escape_input.hpp"
 #include "../../remote_directory.hpp"
 #include "essh_bash_query.hpp"
+#include "file_picker.hpp"
 #include "process.hpp"
 #include "transfer.hpp"
 
@@ -284,7 +285,8 @@ std::optional<std::wstring> read_local_line(ConsoleInput& console, LocalLineInpu
         for (const wchar_t character : buffered) {
             ++consumed;
             result = line.append(character);
-            if (result == LocalLineInput::Result::cancelled || result == LocalLineInput::Result::submitted) {
+            if (result == LocalLineInput::Result::cancelled || result == LocalLineInput::Result::submitted
+                || result == LocalLineInput::Result::browse) {
                 break;
             }
             changed |= result == LocalLineInput::Result::changed;
@@ -296,9 +298,16 @@ std::optional<std::wstring> read_local_line(ConsoleInput& console, LocalLineInpu
                 throw_windows_error("Displaying local transfer input", error);
             }
         }
-        if (result == LocalLineInput::Result::cancelled || result == LocalLineInput::Result::submitted) {
+        if (result == LocalLineInput::Result::cancelled || result == LocalLineInput::Result::submitted
+            || result == LocalLineInput::Result::browse) {
             if (const DWORD error = output.write("\r\n"); error != ERROR_SUCCESS) {
                 throw_windows_error("Finishing local transfer input", error);
+            }
+            if (result == LocalLineInput::Result::browse) {
+                auto selected = choose_upload_file(stop);
+                console.discard();
+                line = LocalLineInput{};
+                return selected;
             }
             return result == LocalLineInput::Result::submitted ? std::optional(line.take_line()) : std::nullopt;
         }
@@ -464,7 +473,7 @@ DWORD TerminalOutput::write_help()
     const DWORD error = write_locked("ESSH local commands\r\n"
                                      "  ~h  Show ESSH help\r\n"
                                      "  ~p  Show remote directory\r\n"
-                                     "  ~u  Upload one file\r\n"
+                                     "  ~u  Upload one file (Ctrl+O to browse)\r\n"
                                      "  ~d  Download one file\r\n"
                                      "  ~?  Show OpenSSH help\r\n");
     if (error != ERROR_SUCCESS || prompt.empty()) {

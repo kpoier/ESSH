@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ESSH VERSION 0.7.1 LANGUAGES CXX)
+project(ESSH VERSION 0.7.2 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "ESSH requires Windows.")
@@ -18,10 +18,12 @@ add_executable(essh
     src/main.cpp
     src/remote_directory.cpp
     src/ssh_mode.cpp
+    src/platform/windows/file_picker.cpp
     src/platform/windows/process.cpp
     src/platform/windows/terminal.cpp
     src/platform/windows/transfer.cpp
 )
+target_link_libraries(essh PRIVATE ole32)
 target_compile_definitions(essh PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(essh PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 set_target_properties(essh PROPERTIES

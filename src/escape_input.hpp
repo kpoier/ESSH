@@ -38,7 +38,7 @@ private:
 
 class LocalLineInput {
 public:
-    enum class Result { unchanged, changed, submitted, cancelled };
+    enum class Result { unchanged, changed, submitted, cancelled, browse };
 
     explicit LocalLineInput(bool single_file = false) : single_file_(single_file) {}
     Result append(wchar_t character);

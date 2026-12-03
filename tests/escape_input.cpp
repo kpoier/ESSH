@@ -99,6 +99,14 @@ int main()
     essh::LocalLineInput upload_source(true);
     local_keys(upload_source, L"\x1b[200~first.txt\r\nsecond.txt\x1b[201~");
     success &= upload_source.append(L'\r') == LineResult::cancelled;
+    essh::LocalLineInput browse_source(true);
+    success &= browse_source.append(L'\x0f') == LineResult::browse;
+    success &= local_keys(browse_source, L"\x1b[79;24;0;1;8;1_") == LineResult::browse;
+    success &= local_keys(browse_source, L"\x1b[79;24;0;0;8;1_") == LineResult::unchanged;
+    success &= local_keys(browse_source, L"\x1b[200~\x0f" L"test.txt\x1b[201~") == LineResult::unchanged;
+    success &= browse_source.text() == L"test.txt" && browse_source.append(L'\r') == LineResult::submitted;
+    success &= browse_source.take_line() == L"test.txt";
+    success &= browse_source.append(L'\x0f') == LineResult::unchanged;
     essh::LocalLineInput line;
     local_keys(line, L"\x1b[68;32;100;0;0;1_\x1b[I\x1b[12;50R\x1b[70;33;102;1;0;1_");
     local_keys(line, L"\x1b[70;33;102;0;0;1_\x1b[");

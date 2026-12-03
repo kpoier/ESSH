@@ -280,6 +280,11 @@ LocalLineInput::Result LocalLineInput::finish_sequence(std::string_view sequence
         if (!pasting_ && key->virtual_key == 'C' && (key->control_state & control) != 0) {
             return Result::cancelled;
         }
+        constexpr unsigned alt = 0x03;
+        if (key->virtual_key == 'O' && key->character == 0
+            && (key->control_state & control) != 0 && (key->control_state & alt) == 0) {
+            return accept(L'\x0f', 1);
+        }
         if (key->character != 0 && key->character <= 0xffff) {
             return scan(static_cast<wchar_t>(key->character), key->repeat_count, false);
         }
@@ -339,6 +344,9 @@ LocalLineInput::Result LocalLineInput::accept(wchar_t character, unsigned repeat
     }
     if (character == L'\x03' && !pasting_) {
         return Result::cancelled;
+    }
+    if (character == L'\x0f' && single_file_ && !pasting_) {
+        return Result::browse;
     }
     if (pasted_newline_) {
         multiline_source_ |= single_file_;

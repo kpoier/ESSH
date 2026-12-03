@@ -181,7 +181,7 @@ void report_diagnostics(const TransferTerminal& terminal, std::string_view diagn
 bool upload_file(const SshShell& shell, const TransferTerminal& terminal, std::stop_token stop, ScpResult& result)
 {
     const auto input = terminal.read_line(
-        "\r\nESSH upload. Type a local file path or drop one file here, then press Enter (empty cancels): ");
+        "\r\nESSH upload. Ctrl+O to browse, or type/drop one file path and press Enter (empty cancels): ");
     if (!input || input->empty()) {
         return false;
     }
