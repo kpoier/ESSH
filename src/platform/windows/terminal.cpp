@@ -69,6 +69,7 @@ public:
 private:
     DWORD write_locked(std::string_view text);
     DWORD cancel_query_locked();
+    DWORD finish_echo_tail_locked();
     bool at_bash_prompt() const;
 
     HANDLE console_;
@@ -78,6 +79,9 @@ private:
     std::uint64_t request_number_ = 0;
     std::string expected_response_;
     std::string buffered_query_output_;
+    std::string submitted_query_;
+    DirectoryEchoTail echo_tail_;
+    std::optional<DirectoryQuery::Clock::time_point> echo_tail_deadline_;
 };
 
 class ConsoleMode {
@@ -323,9 +327,18 @@ DWORD TerminalOutput::cancel_query_locked()
 {
     directory_query_.cancel();
     expected_response_.clear();
+    submitted_query_.clear();
     const DWORD error = write_locked(buffered_query_output_);
     buffered_query_output_.clear();
     return error;
+}
+
+DWORD TerminalOutput::finish_echo_tail_locked()
+{
+    std::string visible;
+    echo_tail_.finish(visible);
+    echo_tail_deadline_.reset();
+    return write_locked(visible);
 }
 
 DWORD TerminalOutput::write_remote(std::string_view text)
@@ -344,6 +357,17 @@ DWORD TerminalOutput::write_remote(std::string_view text)
             return error;
         }
     }
+    std::string filtered;
+    if (echo_tail_.active()) {
+        echo_tail_.append(text, filtered);
+        if (!echo_tail_.active()) {
+            echo_tail_deadline_.reset();
+        }
+        text = filtered;
+        if (text.empty()) {
+            return ERROR_SUCCESS;
+        }
+    }
     const DWORD error = write_locked(text);
     directory_query_.note_prompt(error == ERROR_SUCCESS && at_bash_prompt());
     return error;
@@ -352,7 +376,8 @@ DWORD TerminalOutput::write_remote(std::string_view text)
 DWORD TerminalOutput::note_input()
 {
     const std::lock_guard lock(mutex_);
-    return cancel_query_locked();
+    const DWORD error = finish_echo_tail_locked();
+    return error == ERROR_SUCCESS ? cancel_query_locked() : error;
 }
 
 DWORD TerminalOutput::receive_report(const DirectoryReport& report)
@@ -367,6 +392,9 @@ DWORD TerminalOutput::receive_report(const DirectoryReport& report)
     }
     expected_response_.clear();
     buffered_query_output_.clear();
+    // ConPTY can paint the last row of the input line after delivering the OSC reply.
+    echo_tail_.start(std::move(submitted_query_));
+    echo_tail_deadline_ = DirectoryQuery::Clock::now() + std::chrono::milliseconds(500);
     if (directory->empty()) {
         return write_locked("\r\nESSH remote directory: unavailable\r\n");
     }
@@ -391,6 +419,7 @@ DWORD TerminalOutput::handle_local_command(LocalCommand command, HANDLE pipe, st
             const std::string request_id = std::to_string(++request_number_);
             expected_response_ = '/' + request_id;
             query_command = directory_query_command(directory_authority_, request_id);
+            submitted_query_ = query_command;
         }
     }
     switch (request) {
@@ -407,17 +436,24 @@ DWORD TerminalOutput::handle_local_command(LocalCommand command, HANDLE pipe, st
 DWORD TerminalOutput::expire_directory_query()
 {
     const std::lock_guard lock(mutex_);
-    if (!directory_query_.expire(DirectoryQuery::Clock::now())) {
-        return ERROR_SUCCESS;
+    const auto now = DirectoryQuery::Clock::now();
+    if (directory_query_.expire(now)) {
+        const DWORD error = cancel_query_locked();
+        return error == ERROR_SUCCESS ? write_locked("\r\nESSH remote directory: query timed out\r\n\r\n") : error;
     }
-    const DWORD error = cancel_query_locked();
-    return error == ERROR_SUCCESS ? write_locked("\r\nESSH remote directory: query timed out\r\n\r\n") : error;
+    if (echo_tail_deadline_ && now >= *echo_tail_deadline_) {
+        const DWORD error = finish_echo_tail_locked();
+        directory_query_.note_prompt(error == ERROR_SUCCESS && at_bash_prompt());
+        return error;
+    }
+    return ERROR_SUCCESS;
 }
 
 DWORD TerminalOutput::finish_remote()
 {
     const std::lock_guard lock(mutex_);
-    return cancel_query_locked();
+    const DWORD error = finish_echo_tail_locked();
+    return error == ERROR_SUCCESS ? cancel_query_locked() : error;
 }
 
 DWORD forward_output(HANDLE pipe, TerminalOutput& output)

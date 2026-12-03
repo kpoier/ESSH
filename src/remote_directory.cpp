@@ -205,6 +205,81 @@ bool DirectoryQuery::expire(Clock::time_point now)
     return true;
 }
 
+void DirectoryEchoTail::start(std::string command)
+{
+    if (command.ends_with('\r')) {
+        command.pop_back();
+    }
+    command_ = std::move(command);
+    buffered_.clear();
+    line_.clear();
+    state_ = State::text;
+}
+
+std::string_view DirectoryEchoTail::candidate() const
+{
+    std::string_view text = line_;
+    // Readline marks the left edge of a horizontally truncated line with '<'.
+    if (text.starts_with('<')) {
+        text.remove_prefix(1);
+    }
+    const auto end = text.find_last_not_of(' ');
+    return end == text.npos ? std::string_view{} : text.substr(0, end + 1);
+}
+
+void DirectoryEchoTail::finish(std::string& visible)
+{
+    visible.append(buffered_);
+    start({});
+}
+
+void DirectoryEchoTail::append(std::string_view bytes, std::string& visible)
+{
+    constexpr std::size_t buffer_limit = 4096;
+    constexpr std::size_t minimum_echo_length = 4;
+    std::size_t index = 0;
+    for (; index < bytes.size() && active(); ++index) {
+        const auto byte = static_cast<unsigned char>(bytes[index]);
+        buffered_ += static_cast<char>(byte);
+        if (buffered_.size() >= buffer_limit) {
+            finish(visible);
+        } else if (state_ == State::escape) {
+            if (byte == '[') {
+                state_ = State::csi;
+            } else {
+                finish(visible);
+            }
+        } else if (state_ == State::csi) {
+            if (byte >= 0x40 && byte <= 0x7e) {
+                state_ = State::text;
+            } else if (byte < 0x20 || byte > 0x3f) {
+                finish(visible);
+            }
+        } else if (byte == '\x1b') {
+            state_ = State::escape;
+        } else if (byte == '\n') {
+            const auto text = candidate();
+            if (text.empty()) {
+                visible.append(buffered_);
+                buffered_.clear();
+                line_.clear();
+            } else if (text.size() >= minimum_echo_length && command_.ends_with(text)) {
+                start({});
+            } else {
+                finish(visible);
+            }
+        } else if (byte >= 0x20 && byte < 0x7f) {
+            line_ += static_cast<char>(byte);
+            if (command_.find(candidate()) == std::string::npos) {
+                finish(visible);
+            }
+        } else if (byte != '\r') {
+            finish(visible);
+        }
+    }
+    visible.append(bytes.substr(index));
+}
+
 std::string display_remote_directory(std::string_view directory)
 {
     std::string visible;

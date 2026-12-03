@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ESSH VERSION 0.5.2 LANGUAGES CXX)
+project(ESSH VERSION 0.5.3 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "ESSH requires Windows.")

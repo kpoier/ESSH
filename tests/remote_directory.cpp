@@ -27,6 +27,23 @@ bool check(std::string_view name, std::initializer_list<std::string_view> chunks
     return true;
 }
 
+bool check_echo_tail(std::string_view name, std::initializer_list<std::string_view> chunks,
+                     std::string_view expected)
+{
+    essh::DirectoryEchoTail tail;
+    tail.start(" (builtin eval $'printf \"%s\" \"$__essh_authority\" \"$encoded\"\\n')\r");
+    std::string visible;
+    for (const auto chunk : chunks) {
+        tail.append(chunk, visible);
+    }
+    tail.finish(visible);
+    if (visible != expected) {
+        std::cerr << name << ": unexpected text after the directory reply\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -88,6 +105,17 @@ int main()
     success &= essh::looks_like_bash_prompt(L"root@linux:/tmp#");
     success &= !essh::looks_like_bash_prompt(L"user@linux:~$ sleep 5");
     success &= !essh::looks_like_bash_prompt(L"[sudo] password for user:");
+    success &= check_echo_tail("reported delayed echo split over reads",
+                              {"ed\"\\", "n')\r", "\nuser@linux:~$ "}, "user@linux:~$ ");
+    success &= check_echo_tail("Readline truncation and VT padding",
+                              {"\x1b", "[3;1H<thority\" \"$encoded\"\\n')    \r\n", "user@linux:~$ "},
+                              "user@linux:~$ ");
+    success &= check_echo_tail("preserve an ordinary prompt and following output",
+                              {"\x1b[32muser@linux:~$ ", "ed\"\\n')\r\n"},
+                              "\x1b[32muser@linux:~$ ed\"\\n')\r\n");
+    success &= check_echo_tail("preserve unrelated line resembling an echo",
+                              {"ed\"\\n' but ordinary output\r\n"}, "ed\"\\n' but ordinary output\r\n");
+    success &= check_echo_tail("preserve incomplete candidate at shutdown", {"ed\"\\"}, "ed\"\\");
     if (!success) {
         std::cerr << "Directory report or query lifecycle did not match expectations\n";
     }

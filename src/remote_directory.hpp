@@ -54,6 +54,23 @@ private:
     bool prompt_ready_ = false;
 };
 
+class DirectoryEchoTail {
+public:
+    void start(std::string command);
+    void append(std::string_view bytes, std::string& visible);
+    void finish(std::string& visible);
+    bool active() const { return !command_.empty(); }
+
+private:
+    enum class State { text, escape, csi };
+    std::string_view candidate() const;
+
+    std::string command_;
+    std::string buffered_;
+    std::string line_;
+    State state_ = State::text;
+};
+
 bool looks_like_bash_prompt(std::wstring_view line);
 std::string display_remote_directory(std::string_view directory);
 

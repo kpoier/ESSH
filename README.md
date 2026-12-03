@@ -1,6 +1,6 @@
 # ESSH（Enhanced SSH）
 
-ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定、認證和登入畫面。`v0.5.2` 可在互動式 Bash 按需查看遠端工作目錄。
+ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定、認證和登入畫面。目前版本為 `v0.5.3`，可在互動式 Bash 按需查看遠端工作目錄。
 
 ## 開發環境
 
