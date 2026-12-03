@@ -40,6 +40,7 @@ class LocalLineInput {
 public:
     enum class Result { unchanged, changed, submitted, cancelled };
 
+    explicit LocalLineInput(bool single_file = false) : single_file_(single_file) {}
     Result append(wchar_t character);
     std::wstring_view text() const { return text_; }
     std::size_t cursor() const { return cursor_; }
@@ -61,6 +62,8 @@ private:
     bool skip_lf_ = false;
     bool pasting_ = false;
     bool pasted_newline_ = false;
+    bool single_file_ = false;
+    bool multiline_source_ = false;
 };
 
 } // namespace essh

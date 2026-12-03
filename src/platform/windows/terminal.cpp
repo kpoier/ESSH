@@ -379,7 +379,7 @@ DWORD forward_input(HANDLE console_handle, HANDLE pipe, TerminalOutput& output, 
         DWORD error = dispatch_terminal_input(pipe, output, input, stop);
         if (error == ERROR_SUCCESS && transfer && !stop.stop_requested()) {
             // The first local prompt starts with any unread input from the same console read.
-            LocalLineInput local_line;
+            LocalLineInput local_line(*transfer == LocalCommand::upload);
             const TransferTerminal terminal{
                 [&output](std::string_view text) {
                     if (const DWORD status = output.write(text); status != ERROR_SUCCESS) {

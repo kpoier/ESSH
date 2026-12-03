@@ -331,6 +331,9 @@ LocalLineInput::Result LocalLineInput::accept(wchar_t character, unsigned repeat
             pasted_newline_ = true;
             return Result::unchanged;
         }
+        if (multiline_source_) {
+            return Result::cancelled;
+        }
         skip_lf_ = character == L'\r';
         return character == L'\n' && skip_lf ? Result::unchanged : Result::submitted;
     }
@@ -338,6 +341,7 @@ LocalLineInput::Result LocalLineInput::accept(wchar_t character, unsigned repeat
         return Result::cancelled;
     }
     if (pasted_newline_) {
+        multiline_source_ |= single_file_;
         return Result::unchanged;
     }
     if ((character == L'\b' || character == 0x7f) && !pasting_) {
@@ -408,6 +412,7 @@ std::wstring LocalLineInput::take_line()
 {
     cursor_ = 0;
     high_surrogate_ = 0;
+    single_file_ = false;
     return std::exchange(text_, {});
 }
 

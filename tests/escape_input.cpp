@@ -96,6 +96,9 @@ int main()
     success &= result.forwarded == "\recho ~u\r\x1b[200~~d\x1b[201~";
 
     using LineResult = essh::LocalLineInput::Result;
+    essh::LocalLineInput upload_source(true);
+    local_keys(upload_source, L"\x1b[200~first.txt\r\nsecond.txt\x1b[201~");
+    success &= upload_source.append(L'\r') == LineResult::cancelled;
     essh::LocalLineInput line;
     local_keys(line, L"\x1b[68;32;100;0;0;1_\x1b[I\x1b[12;50R\x1b[70;33;102;1;0;1_");
     local_keys(line, L"\x1b[70;33;102;0;0;1_\x1b[");

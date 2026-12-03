@@ -2,6 +2,7 @@
 
 - `escape_input.cpp` 驗證登入前後的本地指令啟用、`~h`、`~p`、`~u` 和 `~d`、原生 SSH 指令轉送，以及本地傳輸提示的 Win32 鍵盤事件、方向鍵和貼上序列。
 - `remote_directory.cpp` 驗證分段的 OSC 7、回覆位置、延後或分段的查詢回顯、一般輸出的保留、路徑解碼，以及按需查詢的提示行限制和逾時。
+- `upload.cpp` 驗證含中文、空格和引號的單檔路徑、拒絕資料夾及多檔路徑，以及只有明確確認才呼叫傳輸程序。測試以替身記錄 SCP 呼叫。
 
 從專案根目錄建置後執行 `ctest --test-dir build -C Debug --output-on-failure`。
 

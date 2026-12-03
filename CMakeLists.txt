@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ESSH VERSION 0.6.1 LANGUAGES CXX)
+project(ESSH VERSION 0.7.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "ESSH requires Windows.")
@@ -32,6 +32,12 @@ set_target_properties(essh PROPERTIES
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(essh_upload_test tests/upload.cpp src/platform/windows/transfer.cpp src/remote_directory.cpp)
+    target_include_directories(essh_upload_test PRIVATE src)
+    target_compile_definitions(essh_upload_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_features(essh_upload_test PRIVATE cxx_std_20)
+    add_test(NAME upload COMMAND essh_upload_test)
+
     add_executable(essh_escape_input_test tests/escape_input.cpp src/escape_input.cpp)
     target_include_directories(essh_escape_input_test PRIVATE src)
     target_compile_features(essh_escape_input_test PRIVATE cxx_std_20)

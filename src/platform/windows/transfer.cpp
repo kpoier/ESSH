@@ -180,11 +180,17 @@ void report_diagnostics(const TransferTerminal& terminal, std::string_view diagn
 
 bool upload_file(const SshShell& shell, const TransferTerminal& terminal, std::stop_token stop, ScpResult& result)
 {
-    const auto input = terminal.read_line("\r\nESSH upload. Local file (Enter cancels): ");
+    const auto input = terminal.read_line(
+        "\r\nESSH upload. Type a local file path or drop one file here, then press Enter (empty cancels): ");
     if (!input || input->empty()) {
         return false;
     }
-    const auto source = local_path(*input);
+    // Windows Terminal supplies path text, sometimes with separator whitespace.
+    const auto last = input->find_last_not_of(L" \t");
+    if (last == input->npos) {
+        return false;
+    }
+    const auto source = local_path(std::wstring_view(*input).substr(0, last + 1));
     if (!fs::is_regular_file(source)) {
         throw std::runtime_error("Local source is missing or is not a regular file");
     }
