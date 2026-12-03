@@ -62,19 +62,22 @@ class TerminalOutput {
 public:
     explicit TerminalOutput(HANDLE console) : console_(console) {}
     DWORD write(std::string_view text);
+    DWORD write_transfer_prompt(std::string_view prompt);
     DWORD write_local_line(std::wstring_view text, std::size_t cursor);
+    void begin_transfer();
+    DWORD end_transfer(bool& refresh_prompt);
     DWORD write_remote(std::string_view text);
     DWORD note_input();
     DWORD receive_report(const DirectoryReport& report);
     DWORD handle_local_command(LocalCommand command, HANDLE pipe, std::stop_token stop);
     std::optional<std::string> query_transfer_directory(HANDLE pipe, std::stop_token stop);
-    bool prompt_ready();
     DWORD expire_directory_query();
     DWORD finish_remote();
     const std::string& directory_authority() const { return directory_authority_; }
 
 private:
     DWORD write_locked(std::string_view text);
+    DWORD display_remote_locked(std::string_view text);
     DWORD write_wide_locked(std::wstring_view text);
     DWORD cancel_query_locked();
     DWORD finish_echo_tail_locked();
@@ -87,6 +90,9 @@ private:
     DirectoryQuery directory_query_;
     std::condition_variable_any directory_arrived_;
     bool transfer_query_ = false;
+    bool defer_remote_output_ = false;
+    bool transfer_started_at_prompt_ = false;
+    std::string deferred_remote_output_;
     std::optional<std::string> transfer_directory_;
     std::uint64_t request_number_ = 0;
     std::string expected_response_;
@@ -259,7 +265,7 @@ std::optional<std::wstring> read_local_line(ConsoleInput& console, LocalLineInpu
     if (stop.stop_requested()) {
         return std::nullopt;
     }
-    if (const DWORD error = output.write(std::string(prompt) + "\r\n"); error != ERROR_SUCCESS) {
+    if (const DWORD error = output.write_transfer_prompt(prompt); error != ERROR_SUCCESS) {
         throw_windows_error("Displaying the local transfer prompt", error);
     }
     while (!stop.stop_requested()) {
@@ -389,11 +395,14 @@ DWORD forward_input(HANDLE console_handle, HANDLE pipe, TerminalOutput& output, 
                 },
                 [&output, pipe, stop] { return output.query_transfer_directory(pipe, stop); }
             };
+            output.begin_transfer();
             run_transfer(*transfer == LocalCommand::upload, shell, terminal, stop);
-            if (!stop.stop_requested()) {
+            bool refresh_prompt = false;
+            error = output.end_transfer(refresh_prompt);
+            if (error == ERROR_SUCCESS && !stop.stop_requested()) {
                 // Input typed while the independent process was running stays local.
                 console.discard();
-                if (output.prompt_ready()) {
+                if (refresh_prompt) {
                     error = write_ssh_input(pipe, "\r", stop);
                 }
             }
@@ -427,6 +436,57 @@ DWORD TerminalOutput::write(std::string_view utf8)
 {
     const std::lock_guard lock(mutex_);
     return write_locked(utf8);
+}
+
+DWORD TerminalOutput::write_transfer_prompt(std::string_view prompt)
+{
+    const std::lock_guard lock(mutex_);
+    // ConPTY may leave stale cells on the next row. Clear before the user types.
+    return write_locked(std::string(prompt) + "\r\n\x1b[2K");
+}
+
+void TerminalOutput::begin_transfer()
+{
+    const std::lock_guard lock(mutex_);
+    defer_remote_output_ = true;
+    transfer_started_at_prompt_ = directory_query_.prompt_ready();
+}
+
+DWORD TerminalOutput::end_transfer(bool& refresh_prompt)
+{
+    const std::lock_guard lock(mutex_);
+    defer_remote_output_ = false;
+    refresh_prompt = transfer_started_at_prompt_ || directory_query_.prompt_ready();
+    if (deferred_remote_output_.empty()) {
+        return ERROR_SUCCESS;
+    }
+    // The returning Bash prompt, if present, is already painted by the replay.
+    const DWORD error = display_remote_locked(std::exchange(deferred_remote_output_, {}));
+    refresh_prompt = error == ERROR_SUCCESS && transfer_started_at_prompt_ && !directory_query_.prompt_ready();
+    return error;
+}
+
+DWORD TerminalOutput::display_remote_locked(std::string_view text)
+{
+    if (text.empty()) {
+        return ERROR_SUCCESS;
+    }
+    if (defer_remote_output_) {
+        constexpr std::size_t limit = 256 * 1024;
+        if (text.size() <= limit - deferred_remote_output_.size()) {
+            deferred_remote_output_.append(text);
+            return ERROR_SUCCESS;
+        }
+        // Avoid unbounded buffering or dropping bytes during a remote output flood.
+        defer_remote_output_ = false;
+        if (const DWORD error = write_locked(std::exchange(deferred_remote_output_, {}));
+            error != ERROR_SUCCESS) {
+            return error;
+        }
+    }
+    const DWORD error = write_locked(text);
+    directory_query_.note_prompt(error == ERROR_SUCCESS && at_bash_prompt());
+    return error;
 }
 
 DWORD TerminalOutput::write_local_line(std::wstring_view text, std::size_t cursor)
@@ -523,7 +583,7 @@ DWORD TerminalOutput::cancel_query_locked()
     directory_arrived_.notify_all();
     expected_response_.clear();
     submitted_query_.clear();
-    const DWORD error = write_locked(buffered_query_output_);
+    const DWORD error = display_remote_locked(buffered_query_output_);
     buffered_query_output_.clear();
     return error;
 }
@@ -533,7 +593,7 @@ DWORD TerminalOutput::finish_echo_tail_locked()
     std::string visible;
     echo_tail_.finish(visible);
     echo_tail_deadline_.reset();
-    return write_locked(visible);
+    return display_remote_locked(visible);
 }
 
 DWORD TerminalOutput::write_remote(std::string_view text)
@@ -564,9 +624,7 @@ DWORD TerminalOutput::write_remote(std::string_view text)
             return ERROR_SUCCESS;
         }
     }
-    const DWORD error = write_locked(text);
-    directory_query_.note_prompt(error == ERROR_SUCCESS && at_bash_prompt());
-    return error;
+    return display_remote_locked(text);
 }
 
 DWORD TerminalOutput::note_input()
@@ -667,12 +725,6 @@ std::optional<std::string> TerminalOutput::query_transfer_directory(HANDLE pipe,
     return std::exchange(transfer_directory_, std::nullopt);
 }
 
-bool TerminalOutput::prompt_ready()
-{
-    const std::lock_guard lock(mutex_);
-    return directory_query_.prompt_ready();
-}
-
 DWORD TerminalOutput::expire_directory_query()
 {
     const std::lock_guard lock(mutex_);
@@ -684,7 +736,6 @@ DWORD TerminalOutput::expire_directory_query()
     }
     if (echo_tail_deadline_ && now >= *echo_tail_deadline_) {
         const DWORD error = finish_echo_tail_locked();
-        directory_query_.note_prompt(error == ERROR_SUCCESS && at_bash_prompt());
         directory_arrived_.notify_all();
         return error;
     }
