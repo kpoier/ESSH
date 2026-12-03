@@ -39,3 +39,5 @@
 .env.*
 !.env.example
 .ssh/
+
+/AGENTS.md
