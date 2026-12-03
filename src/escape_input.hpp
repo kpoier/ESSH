@@ -12,6 +12,7 @@ enum class LocalCommand { help, remote_directory };
 struct EscapeInputResult {
     std::string forwarded;
     std::vector<LocalCommand> commands;
+    bool forwarded_keystroke = false;
 };
 
 class EscapeInput {

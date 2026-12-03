@@ -18,7 +18,9 @@ bool check(std::string_view name, std::initializer_list<std::string_view> chunks
     }
     reports.finish(result);
 
-    if (result.visible != visible || result.directory != directory) {
+    const auto reported = result.reports.empty() ? std::nullopt
+        : std::optional<std::string_view>(result.reports.back().path);
+    if (result.visible != visible || reported != directory) {
         std::cerr << name << ": unexpected visible text or directory\n";
         return false;
     }
@@ -54,6 +56,34 @@ int main()
     if (essh::display_remote_directory("/a\n\x1b\x7f\xc2\x9b/\xe4\xb8\xad") != "/a\\x0A\\x1B\\x7F\\xC2\\x9B/\xe4\xb8\xad") {
         std::cerr << "Control characters in a reported path were not escaped\n";
         success = false;
+    }
+
+    using Query = essh::DirectoryQuery;
+    Query query;
+    const auto now = Query::Clock::now();
+    success &= query.start(now) == Query::Request::awaiting_prompt;
+    success &= !query.receive("/ready");
+    success &= !query.receive("/cwd/unsolicited");
+    success &= query.start(now) == Query::Request::send;
+    success &= query.start(now) == Query::Request::pending;
+    success &= query.receive("/cwd/first") == "/first";
+    query.note_input();
+    success &= query.start(now) == Query::Request::awaiting_prompt;
+    success &= !query.receive("/busy") && !query.receive("/ready");
+    success &= query.start(now) == Query::Request::send;
+    success &= query.expire(now + std::chrono::seconds(4));
+    success &= !query.receive("/cwd/late");
+    success &= !query.receive("/ready");
+    success &= query.start(now) == Query::Request::send;
+    success &= query.receive("/cwd/second") == "/second";
+
+    essh::DirectoryReports reports;
+    essh::DirectoryReportResult result;
+    reports.append("\x1b]7;file://ordinary/path\a\x1b]7;file://essh-session/ready\a", result);
+    success &= result.reports.size() == 2 && result.reports[0].authority == "ordinary"
+        && result.reports[1].authority == "essh-session" && result.reports[1].path == "/ready";
+    if (!success) {
+        std::cerr << "Directory report or query lifecycle did not match expectations\n";
     }
     return success ? 0 : 1;
 }

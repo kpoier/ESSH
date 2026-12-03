@@ -22,7 +22,7 @@ int hex_digit(char byte)
     return -1;
 }
 
-std::optional<std::string> decode_directory(std::string_view uri)
+std::optional<DirectoryReport> decode_directory(std::string_view uri)
 {
     constexpr std::string_view scheme = "file://";
     if (!uri.starts_with(scheme)) {
@@ -58,7 +58,7 @@ std::optional<std::string> decode_directory(std::string_view uri)
             decoded += static_cast<char>(byte);
         }
     }
-    return decoded;
+    return DirectoryReport{std::string(authority), std::move(decoded)};
 }
 
 void append_escaped_byte(std::string& text, unsigned char byte)
@@ -76,7 +76,7 @@ void DirectoryReports::finish_report(DirectoryReportResult& result)
     if (!oversized_) {
         auto directory = decode_directory(report_);
         if (directory) {
-            result.directory = std::move(directory);
+            result.reports.push_back(std::move(*directory));
         }
     }
     report_.clear();
@@ -138,6 +138,49 @@ void DirectoryReports::finish(DirectoryReportResult& result)
     report_.clear();
     oversized_ = false;
     state_ = State::text;
+}
+
+DirectoryQuery::Request DirectoryQuery::start(Clock::time_point now)
+{
+    if (deadline_) {
+        return Request::pending;
+    }
+    if (!prompt_ready_) {
+        return Request::awaiting_prompt;
+    }
+    deadline_ = now + std::chrono::seconds(3);
+    return Request::send;
+}
+
+std::optional<std::string_view> DirectoryQuery::receive(std::string_view path)
+{
+    if (path == "/ready") {
+        prompt_ready_ = true;
+        if (timed_out_) {
+            deadline_.reset();
+            timed_out_ = false;
+        }
+    } else if (path == "/busy") {
+        prompt_ready_ = false;
+    } else if (deadline_ && (path.starts_with("/cwd/") || path == "/unavailable")) {
+        deadline_.reset();
+        if (timed_out_) {
+            timed_out_ = false;
+            return std::nullopt;
+        }
+        return path == "/unavailable" ? std::string_view{} : path.substr(4);
+    }
+    return std::nullopt;
+}
+
+bool DirectoryQuery::expire(Clock::time_point now)
+{
+    if (!deadline_ || timed_out_ || now < *deadline_) {
+        return false;
+    }
+    timed_out_ = true;
+    prompt_ready_ = false;
+    return true;
 }
 
 std::string display_remote_directory(std::string_view directory)

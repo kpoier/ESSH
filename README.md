@@ -1,6 +1,6 @@
 # ESSH（Enhanced SSH）
 
-ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定和認證方式。`v0.5.0` 可在互動式終端機查看遠端 Bash 回報的工作目錄。
+ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定和認證方式。`v0.5.1` 可在互動式 Bash 按需查看遠端工作目錄。
 
 ## 開發環境
 
@@ -42,7 +42,7 @@ ESSH 將參數與標準輸入、輸出和錯誤串流交給 OpenSSH，並回傳�
 
 OpenSSH 使用預設 Escape 字元時，`~?` 顯示原生說明，`~.` 斷開連線，`~~` 傳送一個 `~`。一般指令中的 `~h` 與帶有 bracketed paste 標記的貼上文字照常轉送。[OpenSSH Escape 指令](https://man.openbsd.org/ssh#ESCAPE_CHARACTERS)
 
-在遠端 Bash 載入整合腳本後，於提示行行首分別按 `~`、`p`，即可查看最近一次回報的目錄。執行 `cd` 後，Bash 會在下一個提示行回報新目錄。收到有效 OSC 7 前，`~p` 顯示 `unknown`。適用於單層 SSH 工作階段。[Bash 整合與安裝說明](shell/bash/README.md)
+在空白的遠端 Bash 提示行依序按 `~`、`p`，即可查詢當下的工作目錄。每次按 `~p` 都會重新查詢。ESSH 在 SSH 啟動 Bash 時帶入這次連線使用的設定，伺服器端只需提供一般的 SSH Shell 使用權限。適用於單層 SSH 工作階段。[Bash 按需查詢說明](shell/bash/README.md)
 
 ## 專案目錄
 

@@ -128,6 +128,7 @@ void EscapeInput::accept_key(char byte, std::string_view wire, EscapeInputResult
 
     at_line_start_ = byte == '\r' || byte == '\n';
     result.forwarded.append(wire);
+    result.forwarded_keystroke = true;
 }
 
 void EscapeInput::forward_pending(std::string& forwarded)

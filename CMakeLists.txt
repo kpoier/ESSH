@@ -1,10 +1,17 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ESSH VERSION 0.5.0 LANGUAGES CXX)
+project(ESSH VERSION 0.5.1 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "ESSH requires Windows.")
 endif()
+
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS shell/bash/essh.bash)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shell/bash/essh.bash" ESSH_BASH_INIT)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/essh_bash_init.hpp" CONTENT [=[
+#pragma once
+inline constexpr wchar_t essh_bash_init[] = LR"essh_init(@ESSH_BASH_INIT@)essh_init";
+]=] @ONLY)
 
 add_executable(essh
     src/escape_input.cpp
@@ -15,6 +22,7 @@ add_executable(essh
     src/platform/windows/terminal.cpp
 )
 target_compile_definitions(essh PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(essh PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 set_target_properties(essh PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON

@@ -1,22 +1,35 @@
-# Source this file from an interactive Bash session.
-if [[ $- != *i* ]]; then
+# ESSH supplies this startup file through a pipe for the current Bash process.
+if [[ $- != *i* || ${ESSH_DIRECTORY_AUTHORITY-} != essh-* ]]; then
     return 0 2>/dev/null || exit 0
 fi
 
-if [[ ${__essh_bash_hook_installed-} == 1 ]]; then
-    return 0
-fi
+__essh_directory_authority=$ESSH_DIRECTORY_AUTHORITY
+unset ESSH_DIRECTORY_AUTHORITY
 
-__essh_report_working_directory() {
+# Keep the startup files normally used by an SSH login with Bash.
+[[ ! -r /etc/profile ]] || source /etc/profile
+for __essh_login_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    if [[ -r $__essh_login_file ]]; then
+        source "$__essh_login_file"
+        break
+    fi
+done
+unset __essh_login_file
+
+__essh_directory_prompt() {
+    local status=$?
+    builtin printf '\033]7;file://%s/ready\007' "$__essh_directory_authority"
+    return "$status"
+}
+
+__essh_query_working_directory() {
     local status=$?
     local LC_ALL=C
-    local directory=${PWD-} host=${HOSTNAME-} encoded='' byte hex index
+    local directory=${PWD-} encoded='' byte hex index
 
-    if [[ $directory != /* ]]; then
+    if [[ -n ${READLINE_LINE-} || $directory != /* ]]; then
+        builtin printf '\033]7;file://%s/unavailable\007' "$__essh_directory_authority"
         return "$status"
-    fi
-    if [[ $host == *[!a-zA-Z0-9._-]* ]]; then
-        host=''
     fi
 
     for ((index = 0; index < ${#directory}; index++)); do
@@ -24,18 +37,23 @@ __essh_report_working_directory() {
         case $byte in
             [-a-zA-Z0-9._~/]) encoded+=$byte ;;
             *)
-                printf -v hex '%02X' "'$byte"
+                builtin printf -v hex '%02X' "'$byte"
                 encoded+="%$hex"
                 ;;
         esac
     done
 
-    printf '\033]7;file://%s%s\007' "$host" "$encoded"
+    builtin printf '\033]7;file://%s/cwd%s\007' "$__essh_directory_authority" "$encoded"
     return "$status"
 }
 
 __essh_install_prompt_hook() {
-    local declaration attributes
+    local declaration attributes busy
+    declaration=$(declare -p PS0 2>/dev/null) || declaration=''
+    attributes=${declaration#declare -}
+    attributes=${attributes%% *}
+    [[ $attributes != *r* ]] || return 0
+
     declaration=$(declare -p PROMPT_COMMAND 2>/dev/null) || declaration=''
     attributes=${declaration#declare -}
     attributes=${attributes%% *}
@@ -43,13 +61,18 @@ __essh_install_prompt_hook() {
         return 0
     fi
 
+    builtin bind -m emacs-standard -x '"\C-x\C-g":__essh_query_working_directory' || return 0
+    builtin bind -m vi-insert -x '"\C-x\C-g":__essh_query_working_directory' || return 0
+    builtin bind -m vi-command -x '"\C-x\C-g":__essh_query_working_directory' || return 0
+    builtin printf -v busy '\033]7;file://%s/busy\007' "$__essh_directory_authority"
+    PS0=${PS0-}$busy
     if [[ $attributes == *a* ]]; then
-        PROMPT_COMMAND+=(__essh_report_working_directory)
+        PROMPT_COMMAND+=(__essh_directory_prompt)
     else
-        PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__essh_report_working_directory
+        PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__essh_directory_prompt
     fi
-    __essh_bash_hook_installed=1
 }
 
 __essh_install_prompt_hook
 unset -f __essh_install_prompt_hook
+exec 9<&-

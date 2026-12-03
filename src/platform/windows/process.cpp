@@ -1,4 +1,5 @@
 #include "process.hpp"
+#include "essh_bash_init.hpp"
 
 #include <array>
 #include <cstddef>
@@ -137,6 +138,56 @@ std::wstring current_executable()
     }
 }
 
+std::wstring quote_shell_argument(std::wstring_view value)
+{
+    std::wstring argument = L"'";
+    for (wchar_t character : value) {
+        if (character == L'\'') {
+            argument += L"'\\''";
+        } else {
+            argument += character;
+        }
+    }
+    argument += L'\'';
+    return argument;
+}
+
+std::wstring quote_windows_argument(std::wstring_view value)
+{
+    std::wstring argument = L"\"";
+    std::size_t backslashes = 0;
+    for (wchar_t character : value) {
+        if (character == L'\\') {
+            ++backslashes;
+            continue;
+        }
+        if (character == L'\"') {
+            argument.append(backslashes + 1, L'\\');
+        }
+        argument.append(backslashes, L'\\');
+        argument += character;
+        backslashes = 0;
+    }
+    argument.append(backslashes * 2, L'\\');
+    argument += L'\"';
+    return argument;
+}
+
+std::wstring interactive_arguments(std::string_view directory_authority)
+{
+    constexpr std::wstring_view initialize =
+        LR"(exec 9< <(printf '%s' "$1"); ESSH_DIRECTORY_AUTHORITY="$2" exec bash --rcfile /dev/fd/9 -i)";
+    const std::wstring authority(directory_authority.begin(), directory_authority.end());
+    const auto command = L"exec bash --noprofile --norc -c " + quote_shell_argument(initialize)
+                       + L" essh " + quote_shell_argument(essh_bash_init) + L" " + quote_shell_argument(authority);
+
+    std::wstring arguments = L" -t";
+    arguments.append(command_line_arguments());
+    arguments += L' ';
+    arguments += quote_windows_argument(command);
+    return arguments;
+}
+
 UniqueHandle start_ssh_with_standard_handles()
 {
     const auto standard_input = inherit_standard_handle(STD_INPUT_HANDLE);
@@ -169,10 +220,10 @@ std::uint32_t run_system_ssh()
     return wait_for_ssh(process.get());
 }
 
-UniqueHandle start_ssh_in_pseudoconsole(HPCON pseudoconsole)
+UniqueHandle start_ssh_in_pseudoconsole(HPCON pseudoconsole, std::string_view directory_authority)
 {
     try {
-        return start_in_pseudoconsole(pseudoconsole, system_ssh_path(), command_line_arguments());
+        return start_in_pseudoconsole(pseudoconsole, system_ssh_path(), interactive_arguments(directory_authority));
     } catch (const std::system_error& error) {
         report_ssh_launch_error(error);
     }

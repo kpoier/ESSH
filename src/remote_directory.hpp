@@ -1,15 +1,22 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace essh {
 
+struct DirectoryReport {
+    std::string authority;
+    std::string path;
+};
+
 struct DirectoryReportResult {
     std::string visible;
-    std::optional<std::string> directory;
+    std::vector<DirectoryReport> reports;
 };
 
 class DirectoryReports {
@@ -25,6 +32,22 @@ private:
     std::size_t prefix_length_ = 0;
     std::string report_;
     bool oversized_ = false;
+};
+
+class DirectoryQuery {
+public:
+    using Clock = std::chrono::steady_clock;
+    enum class Request { send, awaiting_prompt, pending };
+
+    void note_input() { prompt_ready_ = false; }
+    Request start(Clock::time_point now);
+    std::optional<std::string_view> receive(std::string_view path);
+    bool expire(Clock::time_point now);
+
+private:
+    std::optional<Clock::time_point> deadline_;
+    bool prompt_ready_ = false;
+    bool timed_out_ = false;
 };
 
 std::string display_remote_directory(std::string_view directory);
