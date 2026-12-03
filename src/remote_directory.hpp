@@ -48,6 +48,7 @@ public:
     std::optional<std::string_view> receive(std::string_view path);
     bool expire(Clock::time_point now);
     bool pending() const { return deadline_.has_value(); }
+    bool prompt_ready() const { return prompt_ready_; }
 
 private:
     std::optional<Clock::time_point> deadline_;

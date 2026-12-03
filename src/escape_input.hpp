@@ -7,7 +7,7 @@
 
 namespace essh {
 
-enum class LocalCommand { help, remote_directory };
+enum class LocalCommand { help, remote_directory, upload, download };
 
 struct EscapeInputResult {
     std::string forwarded;

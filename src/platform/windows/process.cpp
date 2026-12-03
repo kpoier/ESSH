@@ -1,5 +1,6 @@
 #include "process.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdlib>
@@ -12,7 +13,7 @@
 namespace essh::platform::windows {
 namespace {
 
-std::wstring system_ssh_path()
+std::wstring system_openssh_path(std::wstring_view executable = L"ssh.exe")
 {
     std::array<wchar_t, MAX_PATH> directory{};
     const auto length = GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size()));
@@ -23,7 +24,7 @@ std::wstring system_ssh_path()
         throw_windows_error("GetSystemDirectoryW", ERROR_INSUFFICIENT_BUFFER);
     }
 
-    return std::wstring(directory.data(), length) + L"\\OpenSSH\\ssh.exe";
+    return std::wstring(directory.data(), length) + L"\\OpenSSH\\" + std::wstring(executable);
 }
 
 std::wstring_view command_line_arguments()
@@ -68,7 +69,7 @@ BOOL WINAPI keep_waiting_on_interrupt(DWORD event)
 }
 
 UniqueHandle start_process(const std::wstring& application, std::wstring_view arguments,
-                           STARTUPINFOW& startup, BOOL inherit_handles, DWORD flags)
+                           STARTUPINFOW& startup, BOOL inherit_handles, DWORD flags, HANDLE job = nullptr)
 {
     std::wstring command_line = L'"' + application + L'"';
     command_line.append(arguments);
@@ -80,7 +81,31 @@ UniqueHandle start_process(const std::wstring& application, std::wstring_view ar
     }
 
     const UniqueHandle thread(process.hThread);
-    return UniqueHandle(process.hProcess);
+    UniqueHandle child(process.hProcess);
+    if (job != nullptr
+        && (!AssignProcessToJobObject(job, child.get()) || ResumeThread(thread.get()) == DWORD(-1))) {
+        const DWORD error = GetLastError();
+        TerminateProcess(child.get(), EXIT_FAILURE);
+        throw_windows_error("Starting the SCP process in its job", error);
+    }
+    return child;
+}
+
+void append_argument(std::wstring& arguments, std::wstring_view value)
+{
+    arguments += L" \"";
+    std::size_t backslashes = 0;
+    for (const wchar_t character : value) {
+        if (character == L'\\') {
+            ++backslashes;
+            continue;
+        }
+        arguments.append(character == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
+        arguments += character;
+        backslashes = 0;
+    }
+    arguments.append(backslashes * 2, L'\\');
+    arguments += L'"';
 }
 
 [[noreturn]] void report_ssh_launch_error(const std::system_error& error)
@@ -151,7 +176,7 @@ UniqueHandle start_ssh_with_standard_handles()
     startup.hStdError = standard_error.get();
 
     try {
-        return start_process(system_ssh_path(), command_line_arguments(), startup, TRUE, 0);
+        return start_process(system_openssh_path(), command_line_arguments(), startup, TRUE, 0);
     } catch (const std::system_error& error) {
         report_ssh_launch_error(error);
     }
@@ -172,7 +197,7 @@ std::uint32_t run_system_ssh()
 UniqueHandle start_ssh_in_pseudoconsole(HPCON pseudoconsole)
 {
     try {
-        return start_in_pseudoconsole(pseudoconsole, system_ssh_path(), command_line_arguments());
+        return start_in_pseudoconsole(pseudoconsole, system_openssh_path(), command_line_arguments());
     } catch (const std::system_error& error) {
         report_ssh_launch_error(error);
     }
@@ -213,6 +238,93 @@ std::uint32_t wait_for_ssh(HANDLE process)
     }
 
     return exit_code;
+}
+
+ScpResult run_system_scp(std::span<const std::wstring> options, std::wstring_view source,
+                         std::wstring_view destination, std::stop_token stop)
+{
+    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+    HANDLE read_pipe = nullptr;
+    HANDLE write_pipe = nullptr;
+    if (!CreatePipe(&read_pipe, &write_pipe, &security, 0)) {
+        throw_windows_error("CreatePipe for SCP diagnostics");
+    }
+    const UniqueHandle diagnostics(read_pipe);
+    UniqueHandle child_output(write_pipe);
+    if (!SetHandleInformation(diagnostics.get(), HANDLE_FLAG_INHERIT, 0)) {
+        throw_windows_error("SetHandleInformation for SCP diagnostics");
+    }
+    const HANDLE null_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                          &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (null_input == INVALID_HANDLE_VALUE) {
+        throw_windows_error("Opening NUL for SCP input");
+    }
+    const UniqueHandle child_input(null_input);
+
+    const UniqueHandle job(CreateJobObjectW(nullptr, nullptr));
+    if (!job) {
+        throw_windows_error("CreateJobObjectW for SCP");
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        throw_windows_error("SetInformationJobObject for SCP");
+    }
+
+    std::wstring arguments = L" -s -B -oControlMaster=no -oControlPath=none -oSessionType=subsystem"
+                             L" -oForkAfterAuthentication=no -oStdinNull=no -oTunnel=no -S";
+    append_argument(arguments, system_openssh_path());
+    for (const auto& option : options) {
+        append_argument(arguments, option);
+    }
+    arguments += L" -oConnectTimeout=10 -oServerAliveInterval=5 -oServerAliveCountMax=2 --";
+    append_argument(arguments, source);
+    append_argument(arguments, destination);
+
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = child_input.get();
+    startup.hStdOutput = startup.hStdError = child_output.get();
+    const auto process = start_process(system_openssh_path(L"scp.exe"), arguments, startup, TRUE,
+                                       CREATE_NO_WINDOW | CREATE_SUSPENDED, job.get());
+    child_output.reset();
+
+    ScpResult result{ERROR_CANCELLED, {}};
+    std::array<char, 4096> buffer{};
+    constexpr std::size_t diagnostics_limit = 8192;
+    bool finished = false;
+    while (!stop.stop_requested()) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(diagnostics.get(), nullptr, 0, nullptr, &available, nullptr)
+            && GetLastError() != ERROR_BROKEN_PIPE) {
+            throw_windows_error("Reading SCP diagnostics");
+        }
+        if (available != 0) {
+            DWORD count = 0;
+            if (!ReadFile(diagnostics.get(), buffer.data(), std::min(available, static_cast<DWORD>(buffer.size())),
+                          &count, nullptr)) {
+                throw_windows_error("Reading SCP diagnostics");
+            }
+            result.diagnostics.append(buffer.data(), count);
+            if (result.diagnostics.size() > diagnostics_limit) {
+                result.diagnostics.erase(0, result.diagnostics.size() - diagnostics_limit);
+            }
+        } else if (finished) {
+            result.exit_code = wait_for_ssh(process.get());
+            break;
+        } else {
+            const DWORD status = WaitForSingleObject(process.get(), 40);
+            if (status == WAIT_FAILED) {
+                throw_windows_error("Waiting for SCP");
+            }
+            finished = status == WAIT_OBJECT_0;
+        }
+    }
+    if (stop.stop_requested() && TerminateJobObject(job.get(), ERROR_CANCELLED)) {
+        WaitForSingleObject(process.get(), INFINITE);
+    }
+    return result;
 }
 
 } // namespace essh::platform::windows

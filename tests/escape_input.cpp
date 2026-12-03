@@ -80,6 +80,11 @@ int main()
     success &= result.forwarded == "\x1b\r\x1b[200~~p\x1b[201~";
     success &= result.commands == std::vector{essh::LocalCommand::remote_directory, essh::LocalCommand::help,
                                                essh::LocalCommand::remote_directory};
+    result = {};
+    input.append("\r~", result);
+    input.append("u~\x1b[68;32;100;1;0;1_echo ~u\r\x1b[200~~d\x1b[201~", result);
+    success &= result.commands == std::vector{essh::LocalCommand::upload, essh::LocalCommand::download};
+    success &= result.forwarded == "\recho ~u\r\x1b[200~~d\x1b[201~";
     if (!success) {
         std::cerr << "Unexpected terminal input or local command\n";
     }

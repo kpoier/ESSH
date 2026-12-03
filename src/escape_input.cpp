@@ -89,6 +89,17 @@ char key_character(const Win32Key& key)
     return static_cast<char>(key.character);
 }
 
+std::optional<LocalCommand> local_command(char key)
+{
+    switch (key) {
+    case 'h': return LocalCommand::help;
+    case 'p': return LocalCommand::remote_directory;
+    case 'u': return LocalCommand::upload;
+    case 'd': return LocalCommand::download;
+    default: return std::nullopt;
+    }
+}
+
 } // namespace
 
 void EscapeInput::enable_shortcuts()
@@ -99,12 +110,14 @@ void EscapeInput::enable_shortcuts()
 
 void EscapeInput::accept_key(char byte, std::string_view wire, EscapeInputResult& result)
 {
-    if (!pending_tilde_.empty() && (byte == 'h' || byte == 'p')) {
-        pending_tilde_.clear();
-        forward_pending(result.forwarded);
-        at_line_start_ = true;
-        result.commands.push_back(byte == 'h' ? LocalCommand::help : LocalCommand::remote_directory);
-        return;
+    if (!pending_tilde_.empty()) {
+        if (const auto command = local_command(byte)) {
+            pending_tilde_.clear();
+            forward_pending(result.forwarded);
+            at_line_start_ = true;
+            result.commands.push_back(*command);
+            return;
+        }
     }
     forward_pending(result.forwarded);
 

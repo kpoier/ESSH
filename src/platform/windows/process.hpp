@@ -3,6 +3,9 @@
 #include "win32.hpp"
 
 #include <cstdint>
+#include <span>
+#include <stop_token>
+#include <string>
 #include <string_view>
 
 namespace essh::platform::windows {
@@ -14,5 +17,14 @@ inline constexpr std::wstring_view console_mode_probe_argument = L"--essh-probe-
 [[nodiscard]] UniqueHandle start_console_mode_probe(HPCON pseudoconsole);
 int run_console_mode_probe();
 [[nodiscard]] std::uint32_t wait_for_ssh(HANDLE process);
+
+struct ScpResult {
+    DWORD exit_code;
+    std::string diagnostics;
+};
+
+[[nodiscard]] ScpResult run_system_scp(std::span<const std::wstring> options,
+                                      std::wstring_view source, std::wstring_view destination,
+                                      std::stop_token stop);
 
 } // namespace essh::platform::windows

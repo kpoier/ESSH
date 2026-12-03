@@ -1,6 +1,6 @@
 # ESSH（Enhanced SSH）
 
-ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定、認證和登入畫面。目前版本為 `v0.5.3`，可在互動式 Bash 按需查看遠端工作目錄。
+ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定、認證和登入畫面。目前版本為 `v0.6.0`，可查看遠端工作目錄，並在同一個終端機內上傳或下載單一檔案。
 
 ## 開發環境
 
@@ -43,6 +43,16 @@ ESSH 將參數與標準輸入、輸出和錯誤串流交給 OpenSSH，並回傳�
 OpenSSH 使用預設 Escape 字元時，`~?` 顯示原生說明，`~.` 斷開連線，`~~` 傳送一個 `~`。一般指令中的 `~h` 與帶有 bracketed paste 標記的貼上文字照常轉送。[OpenSSH Escape 指令](https://man.openbsd.org/ssh#ESCAPE_CHARACTERS)
 
 在空白的遠端 Bash 提示行依序按 `~`、`p`，即可查詢當下的工作目錄。ESSH 在收到查詢時才向同一個 Shell 送出一次性查詢，登入畫面由原生 SSH 處理。適用於單層 SSH 工作階段及 `使用者@主機:目錄$` 形式的 Bash 提示行。[Bash 按需查詢說明](shell/bash/README.md)
+
+## 上傳與下載單一檔案
+
+- 在空白的遠端提示行按 `~u`。輸入 Windows 檔案路徑，接著按 Enter 使用遠端目前目錄，或輸入遠端目的資料夾。上傳保留原檔名，遠端同名檔案可能覆寫。
+- 在空白的遠端提示行按 `~d`。輸入遠端檔名或路徑，接著按 Enter 下載到啟動 ESSH 時的 Windows 工作目錄，或輸入完整的 Windows 目的檔案路徑。ESSH 會標示同名檔案，傳輸成功後才覆寫。
+- 輸入路徑時可直接使用空格。確認畫面會顯示來源和目的地，輸入 `y` 並按 Enter 才開始傳輸。傳輸完成、取消或失敗後，可繼續原本的 SSH 工作階段。
+
+只有解析相對遠端路徑時才查詢 Bash。若讀不到目前目錄，請在提示中輸入以 `/` 開頭的遠端絕對路徑。絕對路徑可直接使用 SSH 與 SFTP，伺服器只需啟用這兩項服務。
+
+傳輸使用 Windows 的 `scp.exe`，透過 SFTP 建立獨立連線。支援 SSH 別名、`[user@]host`、`-F`、`-i`、`-J`、`-p` 等連線參數。傳輸期間鍵盤暫停轉送到原 SSH 工作階段。傳輸連線使用非互動認證，例如已載入 SSH agent 的金鑰。若需要重新輸入密碼或金鑰密語，ESSH 會顯示傳輸失敗，再將鍵盤交回原工作階段。[OpenSSH SCP 說明](https://man.openbsd.org/scp)
 
 ## 專案目錄
 
