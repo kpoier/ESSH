@@ -2,6 +2,7 @@
 
 #include "../../escape_input.hpp"
 #include "../../remote_directory.hpp"
+#include "essh_bash_query.hpp"
 #include "process.hpp"
 
 #include <array>
@@ -21,6 +22,7 @@ constexpr DWORD input_chunk_size = 256;
 constexpr DWORD input_utf8_capacity = (input_chunk_size + 1) * 3;
 constexpr DWORD output_chunk_size = 4096;
 constexpr DWORD output_buffer_size = output_chunk_size + 3;
+constexpr std::size_t buffered_query_limit = 64 * 1024;
 
 std::string make_directory_authority()
 {
@@ -36,21 +38,46 @@ std::string make_directory_authority()
     return authority;
 }
 
+std::string directory_query_command(std::string_view authority, std::string_view request)
+{
+    std::string command = " (__essh_authority='" + std::string(authority) + "'; __essh_request='"
+                        + std::string(request) + "'; builtin eval $'";
+    for (const char byte : std::string_view(essh_bash_query)) {
+        switch (byte) {
+        case '\n': command += "\\n"; break;
+        case '\\': command += "\\\\"; break;
+        case '\'': command += "\\'"; break;
+        default: command += byte; break;
+        }
+    }
+    command += "')\r";
+    return command;
+}
+
 class TerminalOutput {
 public:
     explicit TerminalOutput(HANDLE console) : console_(console) {}
     DWORD write(std::string_view text);
-    void note_input();
+    DWORD write_remote(std::string_view text);
+    DWORD note_input();
     DWORD receive_report(const DirectoryReport& report);
     DWORD handle_local_command(LocalCommand command, HANDLE pipe, std::stop_token stop);
     DWORD expire_directory_query();
+    DWORD finish_remote();
     const std::string& directory_authority() const { return directory_authority_; }
 
 private:
+    DWORD write_locked(std::string_view text);
+    DWORD cancel_query_locked();
+    bool at_bash_prompt() const;
+
     HANDLE console_;
     std::mutex mutex_;
     const std::string directory_authority_ = make_directory_authority();
     DirectoryQuery directory_query_;
+    std::uint64_t request_number_ = 0;
+    std::string expected_response_;
+    std::string buffered_query_output_;
 };
 
 class ConsoleMode {
@@ -133,7 +160,10 @@ DWORD dispatch_terminal_input(HANDLE pipe, TerminalOutput& output, const EscapeI
                               std::stop_token stop)
 {
     if (input.forwarded_keystroke) {
-        output.note_input();
+        const DWORD error = output.note_input();
+        if (error != ERROR_SUCCESS) {
+            return error;
+        }
     }
     const DWORD input_error = write_ssh_input(pipe, input.forwarded, stop);
     if (input_error != ERROR_SUCCESS) {
@@ -240,12 +270,17 @@ std::size_t complete_utf8_prefix(std::string_view text)
 
 DWORD TerminalOutput::write(std::string_view utf8)
 {
+    const std::lock_guard lock(mutex_);
+    return write_locked(utf8);
+}
+
+DWORD TerminalOutput::write_locked(std::string_view utf8)
+{
     if (utf8.empty()) {
         return ERROR_SUCCESS;
     }
 
     std::array<wchar_t, output_buffer_size> wide{};
-    const std::lock_guard lock(mutex_);
     while (!utf8.empty()) {
         const auto bytes = utf8.size() <= wide.size() ? utf8.size()
                                                     : complete_utf8_prefix(utf8.substr(0, wide.size()));
@@ -270,29 +305,72 @@ DWORD TerminalOutput::write(std::string_view utf8)
     return ERROR_SUCCESS;
 }
 
-void TerminalOutput::note_input()
+bool TerminalOutput::at_bash_prompt() const
+{
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (!GetConsoleScreenBufferInfo(console_, &info) || info.dwCursorPosition.X == 0) {
+        return false;
+    }
+
+    const auto width = static_cast<DWORD>(info.dwCursorPosition.X);
+    std::wstring line(width, L'\0');
+    DWORD read = 0;
+    return ReadConsoleOutputCharacterW(console_, line.data(), width, {0, info.dwCursorPosition.Y}, &read)
+        && read == width && looks_like_bash_prompt(line);
+}
+
+DWORD TerminalOutput::cancel_query_locked()
+{
+    directory_query_.cancel();
+    expected_response_.clear();
+    const DWORD error = write_locked(buffered_query_output_);
+    buffered_query_output_.clear();
+    return error;
+}
+
+DWORD TerminalOutput::write_remote(std::string_view text)
+{
+    if (text.empty()) {
+        return ERROR_SUCCESS;
+    }
+    const std::lock_guard lock(mutex_);
+    if (directory_query_.pending()) {
+        if (text.size() <= buffered_query_limit - buffered_query_output_.size()) {
+            buffered_query_output_.append(text);
+            return ERROR_SUCCESS;
+        }
+        const DWORD error = cancel_query_locked();
+        if (error != ERROR_SUCCESS) {
+            return error;
+        }
+    }
+    const DWORD error = write_locked(text);
+    directory_query_.note_prompt(error == ERROR_SUCCESS && at_bash_prompt());
+    return error;
+}
+
+DWORD TerminalOutput::note_input()
 {
     const std::lock_guard lock(mutex_);
-    directory_query_.note_input();
+    return cancel_query_locked();
 }
 
 DWORD TerminalOutput::receive_report(const DirectoryReport& report)
 {
-    if (report.authority != directory_authority_) {
+    const std::lock_guard lock(mutex_);
+    if (expected_response_.empty() || !report.path.starts_with(expected_response_)) {
         return ERROR_SUCCESS;
     }
-    std::optional<std::string_view> directory;
-    {
-        const std::lock_guard lock(mutex_);
-        directory = directory_query_.receive(report.path);
-    }
+    const auto directory = directory_query_.receive(std::string_view(report.path).substr(expected_response_.size()));
     if (!directory) {
         return ERROR_SUCCESS;
     }
+    expected_response_.clear();
+    buffered_query_output_.clear();
     if (directory->empty()) {
-        return write("\r\nESSH remote directory: unavailable\r\n\r\n");
+        return write_locked("\r\nESSH remote directory: unavailable\r\n");
     }
-    return write("\r\nESSH remote directory: " + display_remote_directory(*directory) + "\r\n\r\n");
+    return write_locked("\r\nESSH remote directory: " + display_remote_directory(*directory) + "\r\n");
 }
 
 DWORD TerminalOutput::handle_local_command(LocalCommand command, HANDLE pipe, std::stop_token stop)
@@ -305,14 +383,19 @@ DWORD TerminalOutput::handle_local_command(LocalCommand command, HANDLE pipe, st
     }
 
     DirectoryQuery::Request request;
+    std::string query_command;
     {
         const std::lock_guard lock(mutex_);
         request = directory_query_.start(DirectoryQuery::Clock::now());
+        if (request == DirectoryQuery::Request::send) {
+            const std::string request_id = std::to_string(++request_number_);
+            expected_response_ = '/' + request_id;
+            query_command = directory_query_command(directory_authority_, request_id);
+        }
     }
     switch (request) {
     case DirectoryQuery::Request::send:
-        // The Bash Readline binding replies without inserting a command into the line.
-        return write_ssh_input(pipe, "\x18\x07", stop);
+        return write_ssh_input(pipe, query_command, stop);
     case DirectoryQuery::Request::awaiting_prompt:
         return write("\r\nESSH remote directory: wait for the Bash prompt\r\n\r\n");
     case DirectoryQuery::Request::pending:
@@ -323,31 +406,44 @@ DWORD TerminalOutput::handle_local_command(LocalCommand command, HANDLE pipe, st
 
 DWORD TerminalOutput::expire_directory_query()
 {
-    bool expired = false;
-    {
-        const std::lock_guard lock(mutex_);
-        expired = directory_query_.expire(DirectoryQuery::Clock::now());
+    const std::lock_guard lock(mutex_);
+    if (!directory_query_.expire(DirectoryQuery::Clock::now())) {
+        return ERROR_SUCCESS;
     }
-    return expired ? write("\r\nESSH remote directory: query timed out\r\n\r\n") : ERROR_SUCCESS;
+    const DWORD error = cancel_query_locked();
+    return error == ERROR_SUCCESS ? write_locked("\r\nESSH remote directory: query timed out\r\n\r\n") : error;
+}
+
+DWORD TerminalOutput::finish_remote()
+{
+    const std::lock_guard lock(mutex_);
+    return cancel_query_locked();
 }
 
 DWORD forward_output(HANDLE pipe, TerminalOutput& output)
 {
     std::array<char, output_buffer_size> utf8{};
     std::size_t pending = 0;
-    DirectoryReports reports;
+    DirectoryReports reports(output.directory_authority());
     DirectoryReportResult result;
     result.visible.reserve(output_buffer_size);
 
     const auto write_result = [&] {
+        const std::string_view visible(result.visible);
+        std::size_t begin = 0;
         for (const auto& report : result.reports) {
-            const DWORD error = output.receive_report(report);
+            DWORD error = output.write_remote(visible.substr(begin, report.visible_offset - begin));
             if (error != ERROR_SUCCESS) {
                 return error;
             }
+            error = output.receive_report(report);
+            if (error != ERROR_SUCCESS) {
+                return error;
+            }
+            begin = report.visible_offset;
         }
         result.reports.clear();
-        const DWORD error = output.write(result.visible);
+        const DWORD error = output.write_remote(visible.substr(begin));
         result.visible.clear();
         return error;
     };
@@ -363,7 +459,8 @@ DWORD forward_output(HANDLE pipe, TerminalOutput& output)
         if (count == 0) {
             reports.append({utf8.data(), pending}, result);
             reports.finish(result);
-            return write_result();
+            const DWORD error = write_result();
+            return error == ERROR_SUCCESS ? output.finish_remote() : error;
         }
 
         // Pipe reads can end inside a UTF-8 character. Carry those bytes into the next read.
@@ -400,7 +497,7 @@ public:
             output_error_ = forward_output(pipe.get(), terminal_output_);
         });
         auto probe = start_console_mode_probe(pseudoconsole_.get());
-        const auto process = start_ssh_in_pseudoconsole(pseudoconsole_.get(), terminal_output_.directory_authority());
+        const auto process = start_ssh_in_pseudoconsole(pseudoconsole_.get());
         input_ = std::jthread([this, console_input, probe = std::move(probe)](std::stop_token stop) {
             input_error_ = forward_input(console_input, input_pipe_.write.get(), terminal_output_, probe.get(), stop);
         });

@@ -1,5 +1,6 @@
 #include "remote_directory.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace essh {
@@ -71,11 +72,17 @@ void append_escaped_byte(std::string& text, unsigned char byte)
 
 } // namespace
 
+DirectoryReports::DirectoryReports(std::string_view authority)
+    : prefix_(std::string(osc_directory) + "file://" + std::string(authority) + '/')
+{
+}
+
 void DirectoryReports::finish_report(DirectoryReportResult& result)
 {
     if (!oversized_) {
         auto directory = decode_directory(report_);
         if (directory) {
+            directory->visible_offset = result.visible.size();
             result.reports.push_back(std::move(*directory));
         }
     }
@@ -116,15 +123,16 @@ void DirectoryReports::append(std::string_view bytes, DirectoryReportResult& res
             finish(result);
         }
 
-        if (byte == osc_directory[prefix_length_]) {
-            if (++prefix_length_ == osc_directory.size()) {
+        if (byte == prefix_[prefix_length_]) {
+            if (++prefix_length_ == prefix_.size()) {
                 prefix_length_ = 0;
+                report_.assign(std::string_view(prefix_).substr(osc_directory.size()));
                 state_ = State::report;
             }
             continue;
         }
-        result.visible.append(osc_directory.substr(0, prefix_length_));
-        prefix_length_ = byte == osc_directory.front() ? 1 : 0;
+        result.visible.append(std::string_view(prefix_).substr(0, prefix_length_));
+        prefix_length_ = byte == prefix_.front() ? 1 : 0;
         if (prefix_length_ == 0) {
             result.visible += byte;
         }
@@ -133,11 +141,38 @@ void DirectoryReports::append(std::string_view bytes, DirectoryReportResult& res
 
 void DirectoryReports::finish(DirectoryReportResult& result)
 {
-    result.visible.append(osc_directory.substr(0, prefix_length_));
+    result.visible.append(std::string_view(prefix_).substr(0, prefix_length_));
     prefix_length_ = 0;
     report_.clear();
     oversized_ = false;
     state_ = State::text;
+}
+
+bool looks_like_bash_prompt(std::wstring_view line)
+{
+    const auto last = line.find_last_not_of(L" \t");
+    if (last == line.npos || (line[last] != L'$' && line[last] != L'#')) {
+        return false;
+    }
+    line = line.substr(0, last);
+    const auto at = line.find(L'@');
+    const auto colon = line.find(L':');
+    if (at == line.npos || at == 0 || colon == line.npos || colon <= at + 1 || colon + 1 == line.size()) {
+        return false;
+    }
+    const auto identifier = [](wchar_t character) {
+        return (character >= L'a' && character <= L'z') || (character >= L'A' && character <= L'Z')
+            || (character >= L'0' && character <= L'9') || character == L'_' || character == L'-' || character == L'.';
+    };
+    return std::ranges::all_of(line.substr(0, at), identifier)
+        && std::ranges::all_of(line.substr(at + 1, colon - at - 1), identifier)
+        && (line[colon + 1] == L'/' || line[colon + 1] == L'~');
+}
+
+void DirectoryQuery::cancel()
+{
+    deadline_.reset();
+    prompt_ready_ = false;
 }
 
 DirectoryQuery::Request DirectoryQuery::start(Clock::time_point now)
@@ -154,20 +189,8 @@ DirectoryQuery::Request DirectoryQuery::start(Clock::time_point now)
 
 std::optional<std::string_view> DirectoryQuery::receive(std::string_view path)
 {
-    if (path == "/ready") {
-        prompt_ready_ = true;
-        if (timed_out_) {
-            deadline_.reset();
-            timed_out_ = false;
-        }
-    } else if (path == "/busy") {
-        prompt_ready_ = false;
-    } else if (deadline_ && (path.starts_with("/cwd/") || path == "/unavailable")) {
-        deadline_.reset();
-        if (timed_out_) {
-            timed_out_ = false;
-            return std::nullopt;
-        }
+    if (deadline_ && (path.starts_with("/cwd/") || path == "/unavailable")) {
+        cancel();
         return path == "/unavailable" ? std::string_view{} : path.substr(4);
     }
     return std::nullopt;
@@ -175,11 +198,10 @@ std::optional<std::string_view> DirectoryQuery::receive(std::string_view path)
 
 bool DirectoryQuery::expire(Clock::time_point now)
 {
-    if (!deadline_ || timed_out_ || now < *deadline_) {
+    if (!deadline_ || now < *deadline_) {
         return false;
     }
-    timed_out_ = true;
-    prompt_ready_ = false;
+    cancel();
     return true;
 }
 

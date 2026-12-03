@@ -12,6 +12,7 @@ namespace essh {
 struct DirectoryReport {
     std::string authority;
     std::string path;
+    std::size_t visible_offset = 0;
 };
 
 struct DirectoryReportResult {
@@ -21,6 +22,7 @@ struct DirectoryReportResult {
 
 class DirectoryReports {
 public:
+    explicit DirectoryReports(std::string_view authority);
     void append(std::string_view bytes, DirectoryReportResult& result);
     void finish(DirectoryReportResult& result);
 
@@ -29,6 +31,7 @@ private:
     void finish_report(DirectoryReportResult& result);
 
     State state_ = State::text;
+    const std::string prefix_;
     std::size_t prefix_length_ = 0;
     std::string report_;
     bool oversized_ = false;
@@ -39,17 +42,19 @@ public:
     using Clock = std::chrono::steady_clock;
     enum class Request { send, awaiting_prompt, pending };
 
-    void note_input() { prompt_ready_ = false; }
+    void note_prompt(bool ready) { prompt_ready_ = ready; }
+    void cancel();
     Request start(Clock::time_point now);
     std::optional<std::string_view> receive(std::string_view path);
     bool expire(Clock::time_point now);
+    bool pending() const { return deadline_.has_value(); }
 
 private:
     std::optional<Clock::time_point> deadline_;
     bool prompt_ready_ = false;
-    bool timed_out_ = false;
 };
 
+bool looks_like_bash_prompt(std::wstring_view line);
 std::string display_remote_directory(std::string_view directory);
 
 } // namespace essh
