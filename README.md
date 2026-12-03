@@ -1,6 +1,6 @@
 # ESSH（Enhanced SSH）
 
-ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH 啟動 Windows 內建的 OpenSSH，沿用現有的主機別名、設定、認證和登入畫面。目前開發版本為 `v0.7.2`，可查看遠端工作目錄，並在同一個終端機內上傳或下載單一檔案。
+ESSH 是 Windows 上的 SSH 命令列工具，透過 Windows 內建的 OpenSSH 沿用現有的主機別名、設定、認證和登入畫面。目前版本為 `v1.0.0-rc.1`，可查看遠端工作目錄，並在同一個終端機內上傳或下載單一檔案。
 
 ## 開發環境
 
@@ -11,21 +11,23 @@ ESSH 是 Windows 上的 SSH 命令列工具。專案採用方案 A，由 ESSH �
 
 ## 建置與執行
 
-在專案根目錄用 PowerShell 或 CMD 建置 x64 Debug 版本，並確認能啟動 Windows OpenSSH。
+在專案根目錄用 PowerShell 或 CMD 建置 x64 Release 版，再執行測試及查看版本。
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Debug
-.\build\Debug\essh.exe -V
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\essh.exe --version
+.\build\Release\essh.exe -V
 ```
 
-`-V` 顯示的是 Windows OpenSSH 的版本。建置輸出放在 `build/`，Git 會依照 `.gitignore` 排除它。
+`--version` 顯示 ESSH 的版本，`-V` 顯示 Windows OpenSSH 的版本。開發時可將上述命令中的 `Release` 改成 `Debug`。Git 會排除 `build/` 內的建置產物。
 
 和使用 `ssh` 一樣，可傳入已設定的主機別名，或指定使用者、主機和連接埠。
 
 ```powershell
-.\build\Debug\essh.exe homelab
-.\build\Debug\essh.exe -p 2222 user@host
+.\build\Release\essh.exe homelab
+.\build\Release\essh.exe -p 2222 user@host
 ```
 
 ESSH 將參數與標準輸入、輸出和錯誤串流交給 OpenSSH，並回傳它的結束碼。在 PowerShell 可用 `$LASTEXITCODE` 查看，在 CMD 則可用 `echo %ERRORLEVEL%`。
@@ -33,12 +35,12 @@ ESSH 將參數與標準輸入、輸出和錯誤串流交給 OpenSSH，並回傳�
 從 Windows Terminal 的 PowerShell 或 CMD 登入時，可在遠端 Bash 使用 Tab 補全、方向鍵、`Ctrl+C` 和 Vim。調整視窗大小時，ESSH 會同步遠端終端機的行列數。帶遠端指令的呼叫、`-T` 以及使用管線或重新導向的呼叫會直接交給 OpenSSH，保留個別的標準串流。
 
 ```powershell
-.\build\Debug\essh.exe homelab "uname -s"
+.\build\Release\essh.exe homelab "uname -s"
 ```
 
 ## 本地控制指令
 
-從專案根目錄用 `.\build\Debug\essh.exe homelab` 開啟互動式連線。登入後，在第一個遠端提示行或一般指令結束後的行首，直接依序按 `~` 和 `h`。按下 `h` 時會立即顯示 `ESSH local commands`。辨識到空白的 Bash 提示行時，ESSH 會在說明下方重顯該提示行，可直接繼續輸入指令。
+從專案根目錄用 `.\build\Release\essh.exe homelab` 開啟互動式連線。登入後，在第一個遠端提示行或一般指令結束後的行首，直接依序按 `~` 和 `h`。按下 `h` 時會立即顯示 `ESSH local commands`。辨識到空白的 Bash 提示行時，ESSH 會在說明下方重顯該提示行，可直接繼續輸入指令。
 
 OpenSSH 使用預設 Escape 字元時，`~?` 顯示原生說明，`~.` 斷開連線，`~~` 傳送一個 `~`。一般指令中的 `~h` 與帶有 bracketed paste 標記的貼上文字照常轉送。[OpenSSH Escape 指令](https://man.openbsd.org/ssh#ESCAPE_CHARACTERS)
 
@@ -57,6 +59,15 @@ OpenSSH 使用預設 Escape 字元時，`~?` 顯示原生說明，`~.` 斷開連
 只有解析相對遠端路徑時才查詢 Bash。若讀不到目前目錄，請在提示中輸入以 `/` 開頭的遠端絕對路徑。絕對路徑可直接使用 SSH 與 SFTP，伺服器只需啟用這兩項服務。
 
 傳輸使用 Windows 的 `scp.exe`，透過 SFTP 建立獨立連線。支援 SSH 別名、`[user@]host`、`-F`、`-i`、`-J`、`-p` 等連線參數。傳輸期間鍵盤暫停轉送到原 SSH 工作階段。傳輸連線使用非互動認證，例如已載入 SSH agent 的金鑰。若需要重新輸入密碼或金鑰密語，ESSH 會顯示傳輸失敗，再將鍵盤交回原工作階段。[OpenSSH SCP 說明](https://man.openbsd.org/scp)
+
+## 常見狀況
+
+| 終端機顯示 | 處理方式 |
+| --- | --- |
+| `wait for the Bash prompt` | 等待前景指令結束，回到空白的 Bash 提示行，再按 `~p`。自訂提示行讀不到目錄時，傳輸可直接輸入遠端絕對路徑。 |
+| `Permission denied (publickey)` | 傳輸連線需要可用於非互動認證的金鑰。請檢查主機別名、OpenSSH 的 `IdentityFile` 或 SSH agent。 |
+| `No such file or directory` | 核對來源名稱、目前的遠端目錄，以及目的資料夾是否已存在。檔名區分大小寫時，請照原名稱輸入。 |
+| `Connection closed` 或傳輸中斷 | 檢查 SSH 和 SFTP 連線。下載會保留既有目的檔，重試上傳前請先核對遠端檔案。 |
 
 ## 專案目錄
 

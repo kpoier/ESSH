@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ESSH VERSION 0.7.2 LANGUAGES CXX)
+project(ESSH VERSION 1.0.0 LANGUAGES CXX)
+set(ESSH_VERSION "${PROJECT_VERSION}-rc.1")
 
 if(NOT WIN32)
     message(FATAL_ERROR "ESSH requires Windows.")
@@ -11,6 +12,10 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shell/bash/essh.bash" ESSH_BASH_QUERY)
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/essh_bash_query.hpp" CONTENT [=[
 #pragma once
 inline constexpr char essh_bash_query[] = R"essh_query(@ESSH_BASH_QUERY@)essh_query";
+]=] @ONLY)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/essh_version.hpp" CONTENT [=[
+#pragma once
+inline constexpr char essh_version[] = "@ESSH_VERSION@";
 ]=] @ONLY)
 
 add_executable(essh
@@ -34,6 +39,9 @@ set_target_properties(essh PROPERTIES
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME version COMMAND essh --version)
+    set_tests_properties(version PROPERTIES PASS_REGULAR_EXPRESSION "ESSH ${ESSH_VERSION}")
+
     add_executable(essh_upload_test tests/upload.cpp src/platform/windows/transfer.cpp src/remote_directory.cpp)
     target_include_directories(essh_upload_test PRIVATE src)
     target_compile_definitions(essh_upload_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

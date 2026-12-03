@@ -100,10 +100,14 @@ x64 Debug 和 Release 各通過 3 項 CTest 測試。Dot 已獨立驗證輸入�
 
 ## v1.0.0 日常可用的正式版
 
-使用者可以依照 README 建置或取得 Release 版，在 Windows 11 使用 `~h`、`~p`、`~u` 和 `~d` 完成日常操作。正式版文件應說明 Linux Bash 整合步驟、預設下載位置、覆寫行為與常見錯誤。
+使用者可以依照 README 建置 Release 版，在 Windows 11 使用 `~h`、`~p`、`~u` 和 `~d` 完成日常操作。README 記錄了 Bash 設定、預設下載位置、覆寫行為與常見錯誤。
 
-- [ ] 從乾淨的專案副本建置 Release 版。在 Windows Terminal 的 PowerShell 與 CMD 中，分別完成登入、`cd ~/temp`、`~p` 確認目錄、拖入檔案上傳、下載並比對檔案、回到終端機繼續操作的流程。
-- [ ] 重新驗證原生 SSH 控制鍵、認證失敗、傳輸中斷、目錄未知及取消確認等情況。各主要命令都有文件和可重現的驗收步驟。
+### v1.0.0-rc.1 驗收
+
+- [x] 從乾淨的原始碼副本建置 x64 Release，`--version` 顯示 `ESSH 1.0.0-rc.1`，4 項 CTest 通過。
+- [x] 透過 PowerShell 與 CMD 啟動 ConPTY 測試工作階段。兩者均完成登入、`cd ~/temp`、`~h`、`~p`、模擬拖曳路徑上傳、下載比對與續用原 SSH 工作階段，並確認預設下載位置。
+- [x] 在同一批測試驗證原生 OpenSSH 說明與斷線、認證失敗、傳輸中斷、目錄未知時使用絕對路徑及取消覆寫。
+- [ ] 在 Windows Terminal 的 PowerShell 和 CMD 各完成一次檔案總管拖曳、上傳下載比對與續用 SSH。[實機驗收步驟](tests/README.md#上傳與下載)
 
 ## v1.1.0 本地操作
 

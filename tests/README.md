@@ -1,10 +1,11 @@
 # 自動化測試
 
+- `version` 從執行檔的 `--version` 入口核對 CMake 設定的 ESSH 版本。
 - `escape_input.cpp` 驗證登入前後的本地指令啟用、`~h`、`~p`、`~u` 和 `~d`、原生 SSH 指令轉送，以及本地傳輸提示的 Win32 鍵盤事件、方向鍵和貼上序列。`Ctrl+O` 只在上傳的來源提示開啟選檔。
 - `remote_directory.cpp` 驗證分段的 OSC 7、回覆位置、延後或分段的查詢回顯、一般輸出的保留、路徑解碼，以及按需查詢的提示行限制和逾時。
 - `upload.cpp` 驗證含中文、空格和引號的單檔路徑、拒絕資料夾及多檔路徑，以及只有明確確認才呼叫傳輸程序。測試以替身記錄 SCP 呼叫。
 
-從專案根目錄建置後執行 `ctest --test-dir build -C Debug --output-on-failure`。
+從專案根目錄建置後執行 `ctest --test-dir build -C Release --output-on-failure`。
 
 單檔傳輸可用本機 SSH/SFTP 測試主機驗收。以 SSH 別名登入、切換目錄、用 `~u` 上傳含空格的測試檔，再用 `~d` 下載到另一個本機檔名，比對內容。再測試拒絕覆寫、下載不存在的檔案，以及傳輸後在同一個遠端 Shell 執行一般指令。
 
@@ -14,7 +15,18 @@
 
 ## Windows Terminal 手動回歸測試
 
+### 上傳與下載
+
+在 Windows Terminal 的 PowerShell 和 CMD 各走一遍以下流程，使用同一個 Release 執行檔。
+
+1. 從專案根目錄執行 `.\build\Release\essh.exe homelab`，將 `homelab` 換成測試主機別名。登入後切換到已建立的 `~/temp`。按 `~h` 查看說明，再按 `~p` 核對路徑。
+2. 按 `~u`，從檔案總管拖入一個含中文或空格的測試檔。按 Enter 接受路徑，再按 Enter 使用目前遠端目錄。核對來源與目的地後，輸入 `y` 並按 Enter。
+3. 按 `~d`，輸入剛上傳的檔名，指定另一個本機目的檔並確認。以 Bash 的 `sha256sum` 和 Windows 的 `certutil -hashfile "檔案路徑" SHA256` 核對原檔、遠端檔與下載檔。
+4. 再試一次 `~u` 並取消。用 `pwd` 確認仍在原 SSH 工作階段，接著按 `~?` 顯示 OpenSSH 說明。
+
 驗證選檔時，按 `~u`、`Ctrl+O`，選取一個含中文和空格的檔案。檢查來源與目的地後確認上傳，比對兩端檔案的 SHA-256。再開啟一次選檔視窗並按「取消」，確認可在原 Bash 提示行執行 `pwd`。
+
+### 傳輸提示與遠端輸出
 
 1. 用 Release 版登入測試用 Bash 主機，準備一個可供下載的小檔案。在 Bash 執行 `(sleep 15; echo ESSH-PROMPT-CHECK) &`，立即用 `~d` 選該檔案並輸入新的本機目的地。
 2. 在 `Proceed? [y/N]` 停留至計時結束。檢查回覆列清空、游標可見，背景訊息沒有蓋住提示。輸入 `n` 再按 Enter，確認取消、本機沒有新檔、背景訊息在結束後出現一次。
