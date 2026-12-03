@@ -10,6 +10,8 @@
 
 驗證快速輸入時，讓 ConPTY 在同一筆輸入接收 `~d`、遠端檔名與 Enter。ESSH 應直接進入本機目的地提示，再等待使用者確認傳輸。用 `~u` 搭配 bracketed paste 驗證含空格與中文的路徑。
 
+驗證說明排版時，在空白的 Bash 提示行按 `~h`，檢查最後一列說明下方緊接原本的 Bash 提示行。接著直接按 `~p`，確認顯示目前路徑，並可接著執行一般指令。
+
 ## Windows Terminal 手動回歸測試
 
 1. 用 Release 版登入測試用 Bash 主機，準備一個可供下載的小檔案。在 Bash 執行 `(sleep 15; echo ESSH-PROMPT-CHECK) &`，立即用 `~d` 選該檔案並輸入新的本機目的地。

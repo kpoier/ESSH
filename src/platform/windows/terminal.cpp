@@ -18,6 +18,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace essh::platform::windows {
 namespace {
@@ -79,6 +80,7 @@ private:
     DWORD write_locked(std::string_view text);
     DWORD display_remote_locked(std::string_view text);
     DWORD write_wide_locked(std::wstring_view text);
+    DWORD write_help();
     DWORD cancel_query_locked();
     DWORD finish_echo_tail_locked();
     DirectoryQuery::Request start_directory_query_locked(std::string& command);
@@ -438,6 +440,48 @@ DWORD TerminalOutput::write(std::string_view utf8)
     return write_locked(utf8);
 }
 
+DWORD TerminalOutput::write_help()
+{
+    const std::lock_guard lock(mutex_);
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    const bool positioned = GetConsoleScreenBufferInfo(console_, &info) != FALSE;
+    const auto [column, row] = info.dwCursorPosition;
+    std::vector<CHAR_INFO> prompt;
+    if (positioned && column > 0 && directory_query_.prompt_ready() && at_bash_prompt()) {
+        prompt.resize(column);
+        SMALL_RECT source{0, row, static_cast<SHORT>(column - 1), row};
+        if (!ReadConsoleOutputW(console_, prompt.data(), {column, 1}, {0, 0}, &source)
+            || source.Right != column - 1) {
+            prompt.clear();
+        }
+    }
+
+    if (!positioned || column != 0) {
+        if (const DWORD error = write_locked("\r\n"); error != ERROR_SUCCESS) {
+            return error;
+        }
+    }
+    const DWORD error = write_locked("ESSH local commands\r\n"
+                                     "  ~h  Show ESSH help\r\n"
+                                     "  ~p  Show remote directory\r\n"
+                                     "  ~u  Upload one file\r\n"
+                                     "  ~d  Download one file\r\n"
+                                     "  ~?  Show OpenSSH help\r\n");
+    if (error != ERROR_SUCCESS || prompt.empty()) {
+        return error;
+    }
+
+    // Restore the rendered prompt locally so help does not submit a line to the remote shell.
+    if (GetConsoleScreenBufferInfo(console_, &info) && column < info.dwSize.X) {
+        const auto next_row = info.dwCursorPosition.Y;
+        SMALL_RECT destination{0, next_row, static_cast<SHORT>(column - 1), next_row};
+        if (WriteConsoleOutputW(console_, prompt.data(), {column, 1}, {0, 0}, &destination)) {
+            SetConsoleCursorPosition(console_, {column, next_row});
+        }
+    }
+    return ERROR_SUCCESS;
+}
+
 DWORD TerminalOutput::write_transfer_prompt(std::string_view prompt)
 {
     const std::lock_guard lock(mutex_);
@@ -665,12 +709,7 @@ DWORD TerminalOutput::receive_report(const DirectoryReport& report)
 DWORD TerminalOutput::handle_local_command(LocalCommand command, HANDLE pipe, std::stop_token stop)
 {
     if (command == LocalCommand::help) {
-        return write("\r\nESSH local commands\r\n"
-                     "  ~h  Show ESSH help\r\n"
-                     "  ~p  Show remote directory\r\n"
-                     "  ~u  Upload one file\r\n"
-                     "  ~d  Download one file\r\n"
-                     "  ~?  Show OpenSSH help\r\n\r\n");
+        return write_help();
     }
 
     DirectoryQuery::Request request;

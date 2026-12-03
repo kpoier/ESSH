@@ -8,6 +8,8 @@
 
 互動啟動時，ESSH 會在同一個 ConPTY 內啟動短暫的輔助程序。它只查詢主控台模式，在 OpenSSH 切換到互動模式後結束，通知 ESSH 啟用本地指令。認證階段的按鍵仍交給 OpenSSH。[GetConsoleMode 文件](https://learn.microsoft.com/en-us/windows/console/getconsolemode)
 
+`~h` 顯示本地說明。若游標停在已辨識的空白 Bash 提示行，ESSH 會複製該行的字元和主控台色彩到說明下方，游標接續停在提示字元後。[ReadConsoleOutput 文件](https://learn.microsoft.com/en-us/windows/console/readconsoleoutput)
+
 在專案根目錄建置後，可執行 `.\build\Debug\essh.exe -V` 驗證啟動。用 `.\build\Debug\essh.exe -G homelab` 查看主機別名的解析結果，或用 `.\build\Debug\essh.exe homelab` 登入。
 
 本機傳輸提示在下一行清空回覆列。傳輸期間，終端機暫存一般遠端輸出，結束時依序重播，並視需要恢復 Bash 提示。緩衝上限為 256 KiB，超出時會清出緩衝並恢復即時顯示。
