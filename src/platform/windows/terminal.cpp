@@ -123,6 +123,7 @@ public:
     void consume(std::size_t count) { first_ += count; }
     DWORD wait_for_input(DWORD timeout) const { return WaitForSingleObject(console_, timeout); }
     DWORD fill(std::stop_token stop);
+    bool poll_cancel(LocalLineInput& keys);
     void discard();
 
 private:
@@ -159,6 +160,51 @@ void ConsoleInput::discard()
     first_ = end_ = 0;
     pending_high_ = 0;
     FlushConsoleInputBuffer(console_);
+}
+
+bool ConsoleInput::poll_cancel(LocalLineInput& keys)
+{
+    const auto interrupt = [&keys](wchar_t character) {
+        const auto result = keys.append(character);
+        if (result == LocalLineInput::Result::changed) {
+            keys.take_line();
+        }
+        return result == LocalLineInput::Result::cancelled;
+    };
+    const auto pending = buffered();
+    consume(pending.size());
+    if (std::ranges::any_of(pending, interrupt)) {
+        return true;
+    }
+
+    // Reading input records is nonblocking when only modifier or key-up events are queued.
+    DWORD available = 0;
+    if (!GetNumberOfConsoleInputEvents(console_, &available)) {
+        throw_windows_error("Checking for download cancellation");
+    }
+    if (available == 0) {
+        return false;
+    }
+    std::array<INPUT_RECORD, input_chunk_size> events{};
+    DWORD count = 0;
+    if (!ReadConsoleInputW(console_, events.data(), std::min(available, input_chunk_size), &count)) {
+        throw_windows_error("Reading download cancellation");
+    }
+    for (DWORD index = 0; index < count; ++index) {
+        const auto& event = events[index];
+        if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) {
+            continue;
+        }
+        const auto& key = event.Event.KeyEvent;
+        constexpr DWORD control = LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED;
+        constexpr DWORD alt = LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED;
+        const bool control_c = key.wVirtualKeyCode == 'C' && (key.dwControlKeyState & control)
+            && !(key.dwControlKeyState & alt);
+        if (control_c || interrupt(key.uChar.UnicodeChar)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 class ConsoleMode {
@@ -391,6 +437,7 @@ DWORD forward_input(HANDLE console_handle, HANDLE pipe, TerminalOutput& output, 
         if (error == ERROR_SUCCESS && transfer && !stop.stop_requested()) {
             // The first local prompt starts with any unread input from the same console read.
             LocalLineInput local_line(*transfer == LocalCommand::upload);
+            LocalLineInput download_keys;
             const TransferTerminal terminal{
                 [&output](std::string_view text) {
                     if (const DWORD status = output.write(text); status != ERROR_SUCCESS) {
@@ -404,7 +451,8 @@ DWORD forward_input(HANDLE console_handle, HANDLE pipe, TerminalOutput& output, 
                     console.discard();
                     local_line = LocalLineInput{};
                 },
-                [&output, pipe, stop] { return output.query_transfer_directory(pipe, stop); }
+                [&output, pipe, stop] { return output.query_transfer_directory(pipe, stop); },
+                [&console, &download_keys] { return console.poll_cancel(download_keys); }
             };
             output.begin_transfer();
             run_transfer(*transfer == LocalCommand::upload, shell, terminal, stop);

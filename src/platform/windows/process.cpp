@@ -241,7 +241,8 @@ std::uint32_t wait_for_ssh(HANDLE process)
 }
 
 ScpResult run_system_scp(std::span<const std::wstring> options, std::wstring_view source,
-                         std::wstring_view destination, std::stop_token stop)
+                         std::wstring_view destination, std::stop_token stop,
+                         const std::function<bool()>& cancel_download)
 {
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
     HANDLE read_pipe = nullptr;
@@ -260,6 +261,8 @@ ScpResult run_system_scp(std::span<const std::wstring> options, std::wstring_vie
         throw_windows_error("Opening NUL for SCP input");
     }
     const UniqueHandle child_input(null_input);
+    // SCP only enables its live progress meter when standard output is a terminal.
+    const auto progress_output = cancel_download ? inherit_standard_handle(STD_OUTPUT_HANDLE) : UniqueHandle{};
 
     const UniqueHandle job(CreateJobObjectW(nullptr, nullptr));
     if (!job) {
@@ -285,9 +288,10 @@ ScpResult run_system_scp(std::span<const std::wstring> options, std::wstring_vie
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
     startup.hStdInput = child_input.get();
-    startup.hStdOutput = startup.hStdError = child_output.get();
+    startup.hStdOutput = progress_output ? progress_output.get() : child_output.get();
+    startup.hStdError = child_output.get();
     const auto process = start_process(system_openssh_path(L"scp.exe"), arguments, startup, TRUE,
-                                       CREATE_NO_WINDOW | CREATE_SUSPENDED, job.get());
+                                       CREATE_SUSPENDED | (progress_output ? 0 : CREATE_NO_WINDOW), job.get());
     child_output.reset();
 
     ScpResult result{ERROR_CANCELLED, {}};
@@ -295,6 +299,9 @@ ScpResult run_system_scp(std::span<const std::wstring> options, std::wstring_vie
     constexpr std::size_t diagnostics_limit = 8192;
     bool finished = false;
     while (!stop.stop_requested()) {
+        if (!finished && cancel_download && cancel_download()) {
+            break;
+        }
         DWORD available = 0;
         if (!PeekNamedPipe(diagnostics.get(), nullptr, 0, nullptr, &available, nullptr)
             && GetLastError() != ERROR_BROKEN_PIPE) {
@@ -321,8 +328,11 @@ ScpResult run_system_scp(std::span<const std::wstring> options, std::wstring_vie
             finished = status == WAIT_OBJECT_0;
         }
     }
-    if (stop.stop_requested() && TerminateJobObject(job.get(), ERROR_CANCELLED)) {
-        WaitForSingleObject(process.get(), INFINITE);
+    if (result.exit_code == ERROR_CANCELLED && !finished) {
+        if (!TerminateJobObject(job.get(), ERROR_CANCELLED)) {
+            throw_windows_error("Cancelling SCP");
+        }
+        (void)wait_for_ssh(process.get());
     }
     return result;
 }

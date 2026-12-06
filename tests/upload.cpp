@@ -3,6 +3,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <utility>
 #include <vector>
 
 using namespace essh::platform::windows;
@@ -11,11 +13,45 @@ static int calls;
 static std::wstring sent;
 
 ScpResult essh::platform::windows::run_system_scp(std::span<const std::wstring>, std::wstring_view source,
-                                                  std::wstring_view, std::stop_token)
+                                                  std::wstring_view destination, std::stop_token,
+                                                  const std::function<bool()>& cancel_download)
 {
     ++calls;
     sent = source;
+    if (cancel_download) {
+        std::ofstream{fs::path(destination)} << "downloaded";
+        if (cancel_download()) {
+            return {ERROR_CANCELLED, {}};
+        }
+    }
     return {};
+}
+
+bool check_download(const fs::path& directory, std::wstring local, std::wstring answer, bool interrupt,
+                    int expected_calls, std::string_view expected_status)
+{
+    std::vector<std::wstring> replies{L"/remote/source.iso", std::move(local), std::move(answer)};
+    std::string output;
+    std::size_t prompts = 0;
+    calls = 0;
+    const TransferTerminal terminal{
+        [&](std::string_view text) { output.append(text); },
+        [&](std::string_view) { return replies.at(prompts++); },
+        [] {},
+        [] { return std::optional<std::string>{}; },
+        [interrupt] { return interrupt; }
+    };
+    run_transfer(false, {L"test", {}}, terminal, {});
+    std::string content;
+    std::ifstream{directory / L"source.iso"} >> content;
+    const auto file_count = std::distance(fs::directory_iterator(directory), fs::directory_iterator{});
+    if (prompts != 3 || calls != expected_calls || output.find(expected_status) == std::string::npos
+        || content != (expected_status == "ESSH download complete." ? "downloaded" : "original")
+        || file_count != 1) {
+        std::cerr << "Unexpected download destination or cancellation: " << output << '\n';
+        return false;
+    }
+    return true;
 }
 
 int main()
@@ -39,7 +75,8 @@ int main()
             [](std::string_view) {},
             [&](std::string_view) { return replies.at(prompts++); },
             [&] { discarded = true; },
-            [] { return std::optional<std::string>{}; }
+            [] { return std::optional<std::string>{}; },
+            {}
         };
         run_transfer(true, {L"test", {}}, terminal, {});
         if (prompts != expected_prompts || discarded != (expected_prompts == 3)
@@ -60,6 +97,16 @@ int main()
     fs::current_path(dir);
     check(leading_space.filename().wstring(), 3, L"y", leading_space);
     fs::current_path(original_directory);
+
+    const auto downloads = dir / L"download folder";
+    fs::create_directory(downloads);
+    ok &= check_download(downloads, downloads.native() + L"\\", L"y", false, 1, "ESSH download complete.");
+    std::ofstream{downloads / L"source.iso"} << "original";
+    ok &= check_download(downloads, downloads.native(), L"n", false, 0, "ESSH transfer cancelled.");
+    ok &= check_download(downloads, downloads.native(), L"y", true, 1, "ESSH transfer cancelled.");
+    fs::remove(downloads / L"source.iso");
+    fs::remove(downloads);
+
     fs::remove(plain);
     fs::remove(spaced);
     fs::remove(leading_space);

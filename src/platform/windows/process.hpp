@@ -3,6 +3,7 @@
 #include "win32.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -25,6 +26,7 @@ struct ScpResult {
 
 [[nodiscard]] ScpResult run_system_scp(std::span<const std::wstring> options,
                                       std::wstring_view source, std::wstring_view destination,
-                                      std::stop_token stop);
+                                      std::stop_token stop,
+                                      const std::function<bool()>& cancel_download = {});
 
 } // namespace essh::platform::windows

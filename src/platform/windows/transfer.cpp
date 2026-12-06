@@ -230,12 +230,18 @@ bool download_file(const SshShell& shell, const TransferTerminal& terminal, std:
     const bool default_name = name.find_first_of(L"<>:\"\\|?*") == name.npos
         && !name.ends_with(L'.') && !name.ends_with(L' ');
     const auto local = terminal.read_line(default_name
-        ? "\r\nLocal file (Enter saves in the current Windows directory): "
+        ? "\r\nLocal file or folder (Enter saves in the current Windows directory): "
         : "\r\nLocal file (choose a Windows file name, Enter cancels): ");
     if (!local || (local->empty() && !default_name)) {
         return false;
     }
-    const auto destination = local_path(local->empty() ? name : *local);
+    auto destination = local->empty() ? fs::current_path() : local_path(*local);
+    if (fs::is_directory(destination)) {
+        if (!default_name) {
+            throw std::runtime_error("Remote filename requires a Windows filename in the destination");
+        }
+        destination /= name;
+    }
     const auto status = fs::symlink_status(destination);
     const bool replace = fs::exists(status);
     if (replace && !fs::is_regular_file(status)) {
@@ -249,10 +255,14 @@ bool download_file(const SshShell& shell, const TransferTerminal& terminal, std:
                  replace ? "The existing local file will be overwritten.\r\n" : "")) {
         return false;
     }
-    terminal.write("ESSH downloading...\r\n");
+    terminal.write("ESSH downloading... (Ctrl+C cancels)\r\n");
     StagedDownload staged(destination.parent_path());
     result = run_system_scp(shell.transfer_options, scp_remote_path(shell.transfer_host, *remote, true),
-                            scp_local_path(staged.path()), stop);
+                            scp_local_path(staged.path()), stop, terminal.cancel_download);
+    if (!stop.stop_requested()) {
+        // SCP finishes its progress meter with LF, which may leave the cursor at the right edge.
+        terminal.write(result.exit_code == 0 ? "\r" : "\r\n");
+    }
     if (result.exit_code == 0 && !stop.stop_requested()) {
         staged.publish(destination, replace);
     }
@@ -274,7 +284,7 @@ void run_transfer(bool upload, const SshShell& shell, const TransferTerminal& te
         if (stop.stop_requested()) {
             return;
         }
-        if (!attempted) {
+        if (!attempted || result.exit_code == ERROR_CANCELLED) {
             terminal.write("ESSH transfer cancelled.\r\n");
         } else if (result.exit_code == 0) {
             terminal.write(upload ? "ESSH upload complete.\r\n" : "ESSH download complete.\r\n");
