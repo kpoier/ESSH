@@ -102,12 +102,14 @@ x64 Debug 和 Release 各通過 3 項 CTest 測試。Dot 已獨立驗證輸入�
 
 使用者可以依照 README 建置 Release 版，在 Windows 11 使用 `~h`、`~p`、`~u` 和 `~d` 完成日常操作。README 記錄了 Bash 設定、預設下載位置、覆寫行為與常見錯誤。
 
+Thomas 回報候選版測試無問題，確認可進入正式版。v1.0.0 的 x64 Release 通過 4 項 CTest，執行 `--version` 顯示 `ESSH 1.0.0`。
+
 ### v1.0.0-rc.1 驗收
 
 - [x] 從乾淨的原始碼副本建置 x64 Release，`--version` 顯示 `ESSH 1.0.0-rc.1`，4 項 CTest 通過。
 - [x] 透過 PowerShell 與 CMD 啟動 ConPTY 測試工作階段。兩者均完成登入、`cd ~/temp`、`~h`、`~p`、模擬拖曳路徑上傳、下載比對與續用原 SSH 工作階段，並確認預設下載位置。
 - [x] 在同一批測試驗證原生 OpenSSH 說明與斷線、認證失敗、傳輸中斷、目錄未知時使用絕對路徑及取消覆寫。
-- [ ] 在 Windows Terminal 的 PowerShell 和 CMD 各完成一次檔案總管拖曳、上傳下載比對與續用 SSH。[實機驗收步驟](tests/README.md#上傳與下載)
+- [ ] 補記 Windows Terminal 的 PowerShell 和 CMD 各自的檔案總管拖曳、上傳下載比對與續用 SSH 的實機結果。[實機驗收步驟](tests/README.md#上傳與下載)
 
 ## v1.1.0 本地操作
 
@@ -120,6 +122,7 @@ x64 Debug 和 Release 各通過 3 項 CTest 測試。Dot 已獨立驗證輸入�
 `~f` 透過 SFTP 瀏覽遠端目錄，可從清單選取檔案下載。`~j` 顯示背景傳輸任務與結果。
 
 - [ ] 使用 `~f` 查看目前遠端目錄、切換子目錄並選取檔案下載。上傳或下載期間可繼續使用 SSH，`~j` 顯示進行中、成功和失敗的任務。
+- [ ] 在 `~d` 的遠端檔名提示用 Tab 補全。以 SFTP 按需讀取指定目錄，支援相對和絕對路徑，並與 `~f` 共用目錄讀取功能。唯一候選直接補全，資料夾加上 `/`。多個候選先補共同前綴，再按 Tab 列出候選。
 
 ## 何時評估方案 C
 
