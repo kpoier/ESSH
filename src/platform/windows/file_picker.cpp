@@ -10,39 +10,62 @@ namespace {
 
 constexpr HRESULT cancelled = HRESULT_FROM_WIN32(ERROR_CANCELLED);
 
-class DialogStopTimer {
+class DialogCancellation {
 public:
-    DialogStopTimer(IFileDialog& dialog, std::stop_token stop) : dialog_(dialog), stop_(stop)
+    explicit DialogCancellation(IFileDialog& dialog)
     {
-        // The dialog pumps messages on this STA. Close must run on the same thread as Show.
-        timer_ = SetTimer(nullptr, 0, 100, check_stop);
-        if (timer_ == 0) {
-            throw_windows_error("Starting the Windows file picker timer");
+        const auto module = GetModuleHandleW(nullptr);
+        static const ATOM registered = [module] {
+            WNDCLASSW window_class{};
+            window_class.lpfnWndProc = dispatch;
+            window_class.hInstance = module;
+            window_class.lpszClassName = class_name;
+            const auto atom = RegisterClassW(&window_class);
+            if (atom == 0) {
+                throw_windows_error("Registering the Windows file picker cancellation window");
+            }
+            return atom;
+        }();
+        const auto identifier = reinterpret_cast<LPCWSTR>(static_cast<ULONG_PTR>(registered));
+        window_ = CreateWindowExW(0, identifier, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, module, &dialog);
+        if (window_ == nullptr) {
+            throw_windows_error("Creating the Windows file picker cancellation window");
         }
-        active_ = this;
     }
 
-    ~DialogStopTimer()
+    ~DialogCancellation() { DestroyWindow(window_); }
+    DialogCancellation(const DialogCancellation&) = delete;
+    DialogCancellation& operator=(const DialogCancellation&) = delete;
+
+    void request() const
     {
-        active_ = nullptr;
-        KillTimer(nullptr, timer_);
+        // Wake the modal loop on its own STA without blocking SSH shutdown.
+        SendNotifyMessageW(window_, close_dialog, 0, 0);
     }
-
-    DialogStopTimer(const DialogStopTimer&) = delete;
-    DialogStopTimer& operator=(const DialogStopTimer&) = delete;
 
 private:
-    static void CALLBACK check_stop(HWND, UINT, UINT_PTR timer, DWORD)
+    static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
     {
-        if (active_ != nullptr && active_->timer_ == timer && active_->stop_.stop_requested()) {
-            active_->dialog_.Close(cancelled);
+        if (message == WM_NCCREATE) {
+            const auto* creation = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(creation->lpCreateParams));
+        } else if (message == close_dialog || message == WM_TIMER) {
+            auto* dialog = reinterpret_cast<IFileDialog*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+            if (SUCCEEDED(dialog->Close(cancelled))) {
+                KillTimer(window, retry_close);
+            } else if (message == close_dialog) {
+                // A disconnect can arrive while Show is still initializing the dialog.
+                SetTimer(window, retry_close, 50, nullptr);
+            }
+            return 0;
         }
+        return DefWindowProcW(window, message, wparam, lparam);
     }
 
-    static inline thread_local DialogStopTimer* active_ = nullptr;
-    IFileDialog& dialog_;
-    std::stop_token stop_;
-    UINT_PTR timer_ = 0;
+    static constexpr wchar_t class_name[] = L"ESSH.FilePickerCancellation";
+    static constexpr UINT close_dialog = WM_APP;
+    static constexpr UINT_PTR retry_close = 1;
+    HWND window_ = nullptr;
 };
 
 struct FreeTaskMemory {
@@ -71,7 +94,11 @@ std::optional<std::wstring> choose_upload_file(std::stop_token stop)
     if (!IsWindowVisible(owner)) {
         owner = nullptr;
     }
-    const DialogStopTimer timer(*dialog.Get(), stop);
+    const DialogCancellation cancellation(*dialog.Get());
+    const std::stop_callback on_stop(stop, [&cancellation] { cancellation.request(); });
+    if (stop.stop_requested()) {
+        return std::nullopt;
+    }
     const HRESULT shown = dialog->Show(owner);
     if (shown == cancelled || stop.stop_requested()) {
         return std::nullopt;
