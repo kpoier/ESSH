@@ -4,6 +4,7 @@
 #include "../../remote_directory.hpp"
 #include "essh_bash_query.hpp"
 #include "file_picker.hpp"
+#include "known_folders.hpp"
 #include "process.hpp"
 #include "transfer.hpp"
 
@@ -523,6 +524,7 @@ DWORD TerminalOutput::write_help()
                                      "  ~p  Show remote directory\r\n"
                                      "  ~u  Upload one file (Ctrl+O to browse)\r\n"
                                      "  ~d  Download files or a folder\r\n"
+                                     "  ~l  Open Windows Downloads\r\n"
                                      "  ~?  Show OpenSSH help\r\n");
     if (error != ERROR_SUCCESS || prompt.empty()) {
         return error;
@@ -770,6 +772,14 @@ DWORD TerminalOutput::handle_local_command(LocalCommand command, HANDLE pipe, st
 {
     if (command == LocalCommand::help) {
         return write_help();
+    }
+    if (command == LocalCommand::local_downloads) {
+        try {
+            open_downloads_folder();
+            return ERROR_SUCCESS;
+        } catch (const std::exception& error) {
+            return write("\r\nESSH: " + display_remote_directory(error.what()) + "\r\n");
+        }
     }
 
     DirectoryQuery::Request request;

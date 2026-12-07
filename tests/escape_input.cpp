@@ -94,6 +94,11 @@ int main()
     input.append("u~\x1b[68;32;100;1;0;1_echo ~u\r\x1b[200~~d\x1b[201~", result);
     success &= result.commands == std::vector{essh::LocalCommand::upload, essh::LocalCommand::download};
     success &= result.forwarded == "\recho ~u\r\x1b[200~~d\x1b[201~";
+    result = {};
+    input.append("\r~", result);
+    input.append("l\r\x1b[200~~l\x1b[201~", result);
+    success &= result.commands == std::vector{essh::LocalCommand::local_downloads};
+    success &= result.forwarded == "\r\r\x1b[200~~l\x1b[201~";
 
     using LineResult = essh::LocalLineInput::Result;
     essh::LocalLineInput upload_source(true);

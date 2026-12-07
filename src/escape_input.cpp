@@ -97,6 +97,7 @@ std::optional<LocalCommand> local_command(char key)
     case 'p': return LocalCommand::remote_directory;
     case 'u': return LocalCommand::upload;
     case 'd': return LocalCommand::download;
+    case 'l': return LocalCommand::local_downloads;
     default: return std::nullopt;
     }
 }
