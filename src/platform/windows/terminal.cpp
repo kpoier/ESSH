@@ -587,6 +587,9 @@ DWORD TerminalOutput::display_remote_locked(std::string_view text)
     }
     const DWORD error = write_locked(text);
     directory_query_.note_prompt(error == ERROR_SUCCESS && at_bash_prompt());
+    if (directory_query_.prompt_ready()) {
+        directory_arrived_.notify_all();
+    }
     return error;
 }
 
@@ -801,10 +804,24 @@ DirectoryQuery::Request TerminalOutput::start_directory_query_locked(std::string
 std::optional<std::string> TerminalOutput::query_transfer_directory(HANDLE pipe, std::stop_token stop)
 {
     std::unique_lock lock(mutex_);
+    if (!directory_query_.prompt_ready() && !stop.stop_requested()) {
+        // A command such as cd can finish just after the local transfer took over the display.
+        // Replay the waiting output between local fields so the fresh prompt can be recognized.
+        const bool deferred = std::exchange(defer_remote_output_, false);
+        const DWORD error = display_remote_locked(std::exchange(deferred_remote_output_, {}));
+        if (error != ERROR_SUCCESS) {
+            throw_windows_error("Displaying the pending SSH prompt", error);
+        }
+        directory_arrived_.wait_for(lock, stop, std::chrono::milliseconds(750), [this] {
+            return directory_query_.prompt_ready();
+        });
+        defer_remote_output_ = deferred;
+    }
     std::string command;
     if (stop.stop_requested() || start_directory_query_locked(command) != DirectoryQuery::Request::send) {
         return std::nullopt;
     }
+    transfer_started_at_prompt_ = true;
     transfer_directory_.reset();
     transfer_query_ = true;
     lock.unlock();
@@ -826,6 +843,11 @@ DWORD TerminalOutput::expire_directory_query()
     const std::lock_guard lock(mutex_);
     const auto now = DirectoryQuery::Clock::now();
     if (directory_query_.expire(now)) {
+        if (transfer_query_) {
+            buffered_query_output_.clear();
+            echo_tail_.start(std::move(submitted_query_));
+            echo_tail_deadline_ = now + std::chrono::seconds(5);
+        }
         const DWORD error = cancel_query_locked();
         return error == ERROR_SUCCESS && !transfer_query_
             ? write_locked("\r\nESSH remote directory: query timed out\r\n\r\n") : error;
