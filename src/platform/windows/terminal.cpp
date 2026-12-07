@@ -73,7 +73,8 @@ public:
     DWORD note_input();
     DWORD receive_report(const DirectoryReport& report);
     DWORD handle_local_command(LocalCommand command, HANDLE pipe, std::stop_token stop);
-    std::optional<std::string> query_transfer_directory(HANDLE pipe, std::stop_token stop);
+    std::optional<std::string> query_transfer_directory(HANDLE pipe, std::stop_token stop,
+                                                        bool* refresh_local_prompt = nullptr);
     DWORD expire_directory_query();
     DWORD finish_remote();
     const std::string& directory_authority() const { return directory_authority_; }
@@ -124,7 +125,7 @@ public:
     void consume(std::size_t count) { first_ += count; }
     DWORD wait_for_input(DWORD timeout) const { return WaitForSingleObject(console_, timeout); }
     DWORD fill(std::stop_token stop);
-    bool poll_cancel(LocalLineInput& keys);
+    bool poll_cancel(LocalLineInput& keys, bool preserve_input = false);
     void discard();
 
 private:
@@ -163,7 +164,7 @@ void ConsoleInput::discard()
     FlushConsoleInputBuffer(console_);
 }
 
-bool ConsoleInput::poll_cancel(LocalLineInput& keys)
+bool ConsoleInput::poll_cancel(LocalLineInput& keys, bool preserve_input)
 {
     const auto interrupt = [&keys](wchar_t character) {
         const auto result = keys.append(character);
@@ -173,7 +174,9 @@ bool ConsoleInput::poll_cancel(LocalLineInput& keys)
         return result == LocalLineInput::Result::cancelled;
     };
     const auto pending = buffered();
-    consume(pending.size());
+    if (!preserve_input) {
+        consume(pending.size());
+    }
     if (std::ranges::any_of(pending, interrupt)) {
         return true;
     }
@@ -181,15 +184,18 @@ bool ConsoleInput::poll_cancel(LocalLineInput& keys)
     // Reading input records is nonblocking when only modifier or key-up events are queued.
     DWORD available = 0;
     if (!GetNumberOfConsoleInputEvents(console_, &available)) {
-        throw_windows_error("Checking for download cancellation");
+        throw_windows_error("Checking for transfer cancellation");
     }
     if (available == 0) {
         return false;
     }
     std::array<INPUT_RECORD, input_chunk_size> events{};
     DWORD count = 0;
-    if (!ReadConsoleInputW(console_, events.data(), std::min(available, input_chunk_size), &count)) {
-        throw_windows_error("Reading download cancellation");
+    const auto length = std::min(available, input_chunk_size);
+    const BOOL read = preserve_input ? PeekConsoleInputW(console_, events.data(), length, &count)
+                                     : ReadConsoleInputW(console_, events.data(), length, &count);
+    if (!read) {
+        throw_windows_error("Reading transfer cancellation");
     }
     for (DWORD index = 0; index < count; ++index) {
         const auto& event = events[index];
@@ -292,7 +298,8 @@ DWORD dispatch_terminal_input(HANDLE pipe, TerminalOutput& output, const EscapeI
 }
 
 std::optional<std::wstring> read_local_line(ConsoleInput& console, LocalLineInput& line, TerminalOutput& output,
-                                           std::string_view prompt, std::stop_token stop)
+                                           std::string_view prompt, const CompletePath& complete,
+                                           bool& refresh_local_prompt, std::stop_token stop)
 {
     if (stop.stop_requested()) {
         return std::nullopt;
@@ -300,6 +307,7 @@ std::optional<std::wstring> read_local_line(ConsoleInput& console, LocalLineInpu
     if (const DWORD error = output.write_transfer_prompt(prompt); error != ERROR_SUCCESS) {
         throw_windows_error("Displaying the local transfer prompt", error);
     }
+    bool list_matches = false;
     while (!stop.stop_requested()) {
         if (const DWORD error = console.fill(stop); error != ERROR_SUCCESS) {
             throw_windows_error("Reading local transfer input", error);
@@ -315,12 +323,38 @@ std::optional<std::wstring> read_local_line(ConsoleInput& console, LocalLineInpu
             ++consumed;
             result = line.append(character);
             if (result == LocalLineInput::Result::cancelled || result == LocalLineInput::Result::submitted
-                || result == LocalLineInput::Result::browse) {
+                || result == LocalLineInput::Result::browse || (result == LocalLineInput::Result::complete && complete)) {
                 break;
             }
             changed |= result == LocalLineInput::Result::changed;
         }
         console.consume(consumed);
+        if (changed) {
+            list_matches = false;
+        }
+        if (result == LocalLineInput::Result::complete && complete) {
+            refresh_local_prompt = false;
+            auto completion = complete(line.text(), line.cursor(), list_matches);
+            if (stop.stop_requested()) {
+                return std::nullopt;
+            }
+            if (completion) {
+                list_matches = completion->multiple_matches;
+                if (!line.insert_completion(completion->suffix)) {
+                    completion->message = "ESSH: The completed path is too long.\r\n";
+                }
+                if (refresh_local_prompt || !completion->message.empty()) {
+                    const auto label = prompt.starts_with("\r\n") ? prompt.substr(2) : prompt;
+                    const auto redraw = "\r\n" + completion->message + std::string(label);
+                    if (const DWORD error = output.write_transfer_prompt(redraw); error != ERROR_SUCCESS) {
+                        throw_windows_error("Refreshing the remote path prompt", error);
+                    }
+                }
+                changed = true;
+            } else {
+                result = LocalLineInput::Result::cancelled;
+            }
+        }
         if (changed || result == LocalLineInput::Result::submitted) {
             const auto cursor = result == LocalLineInput::Result::submitted ? line.text().size() : line.cursor();
             if (const DWORD error = output.write_local_line(line.text(), cursor); error != ERROR_SUCCESS) {
@@ -371,21 +405,30 @@ void run_terminal_transfer(LocalCommand command, ConsoleInput& console, Terminal
     // The first local prompt starts with any unread input from the same console read.
     LocalLineInput local_line(command == LocalCommand::upload);
     LocalLineInput download_keys;
+    bool refresh_local_prompt = false;
     const TransferTerminal terminal{
         [&output](std::string_view text) {
             if (const DWORD status = output.write(text); status != ERROR_SUCCESS) {
                 throw_windows_error("Displaying transfer status", status);
             }
         },
-        [&console, &local_line, &output, stop](std::string_view prompt) {
-            return read_local_line(console, local_line, output, prompt, stop);
+        [&console, &local_line, &output, &refresh_local_prompt, stop](std::string_view prompt,
+                                                                    const CompletePath& complete) {
+            return read_local_line(console, local_line, output, prompt, complete, refresh_local_prompt, stop);
         },
         [&console, &local_line] {
             console.discard();
             local_line = LocalLineInput{};
         },
-        [&output, pipe, stop] { return output.query_transfer_directory(pipe, stop); },
-        [&console, &download_keys] { return console.poll_cancel(download_keys); }
+        [&output, &refresh_local_prompt, pipe, stop](bool editing) {
+            return output.query_transfer_directory(pipe, stop, editing ? &refresh_local_prompt : nullptr);
+        },
+        [&console, &download_keys] { return console.poll_cancel(download_keys); },
+        [&console] {
+            // Keep queued Tab, Enter and path characters available to the editor after SFTP returns.
+            LocalLineInput keys;
+            return console.poll_cancel(keys, true);
+        }
     };
     run_transfer(command == LocalCommand::upload, shell, terminal, stop);
 }
@@ -538,7 +581,7 @@ DWORD TerminalOutput::write_help()
                                      "  ~h  Show ESSH help\r\n"
                                      "  ~p  Show remote directory\r\n"
                                      "  ~u  Upload one file (Ctrl+O to browse)\r\n"
-                                     "  ~d  Download files or a folder\r\n"
+                                     "  ~d  Download files or a folder (Tab completes remote paths)\r\n"
                                      "  ~l  Open Windows Downloads\r\n"
                                      "  ~c  Open a local Windows Command Prompt\r\n"
                                      "  ~?  Show OpenSSH help\r\n");
@@ -827,10 +870,17 @@ DirectoryQuery::Request TerminalOutput::start_directory_query_locked(std::string
     return request;
 }
 
-std::optional<std::string> TerminalOutput::query_transfer_directory(HANDLE pipe, std::stop_token stop)
+std::optional<std::string> TerminalOutput::query_transfer_directory(HANDLE pipe, std::stop_token stop,
+                                                                   bool* refresh_local_prompt)
 {
     std::unique_lock lock(mutex_);
     if (!directory_query_.prompt_ready() && !stop.stop_requested()) {
+        if (refresh_local_prompt != nullptr) {
+            if (const DWORD error = write_locked("\r\n"); error != ERROR_SUCCESS) {
+                throw_windows_error("Leaving room for the pending SSH prompt", error);
+            }
+            *refresh_local_prompt = true;
+        }
         // A command such as cd can finish just after the local transfer took over the display.
         // Replay the waiting output between local fields so the fresh prompt can be recognized.
         const bool deferred = std::exchange(defer_remote_output_, false);

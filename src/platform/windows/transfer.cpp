@@ -65,22 +65,30 @@ fs::path local_path(std::wstring_view input)
     return fs::absolute(input);
 }
 
-std::optional<std::wstring> remote_path(const TransferTerminal& terminal, std::wstring path, bool upload)
+std::wstring in_remote_directory(std::string_view directory, std::wstring_view path)
+{
+    auto absolute = from_utf8(directory);
+    if (!absolute.ends_with(L'/')) {
+        absolute += L'/';
+    }
+    absolute += path;
+    return absolute;
+}
+
+std::optional<std::wstring> remote_path(const TransferTerminal& terminal, std::wstring path, bool upload,
+                                        const std::optional<std::string>& current_directory = std::nullopt,
+                                        const CompletePath& complete = {})
 {
     if (path.starts_with(L'/')) {
         return path;
     }
-    if (auto directory = terminal.query_directory()) {
-        auto absolute = from_utf8(*directory);
-        if (!absolute.ends_with(L'/')) {
-            absolute += L'/';
-        }
-        return absolute + path;
+    if (const auto directory = current_directory ? current_directory : terminal.query_directory(false)) {
+        return in_remote_directory(*directory, path);
     }
 
     auto fallback = terminal.read_line(upload
         ? "\r\nESSH could not read the current directory. Remote absolute directory (Enter cancels): "
-        : "\r\nESSH could not read the current directory. Remote absolute file (Enter cancels): ");
+        : "\r\nESSH could not read the current directory. Remote absolute file (Enter cancels): ", complete);
     if (!fallback || fallback->empty()) {
         return std::nullopt;
     }
@@ -435,13 +443,159 @@ bool batch_download(const SshShell& shell, const TransferTerminal& terminal, std
     return true;
 }
 
+class DownloadCompletion {
+public:
+    DownloadCompletion(const SshShell& shell, const TransferTerminal& terminal, std::stop_token stop)
+        : shell_(shell), terminal_(terminal), stop_(stop) {}
+
+    const std::optional<std::string>& current_directory() const { return current_directory_; }
+
+    std::optional<PathCompletion> complete(std::wstring_view path, std::size_t cursor, bool list_matches)
+    {
+        // An existing wildcard is already a batch download expression.
+        if (path.find(L'*') != path.npos) {
+            return PathCompletion{};
+        }
+        const auto before_cursor = path.substr(0, cursor);
+        const auto start = before_cursor.rfind(L'/') + 1;
+        const auto end = path.find(L'/', cursor);
+        const auto prefix = before_cursor.substr(start);
+        const auto tail = path.substr(cursor, end == path.npos ? end : end - cursor);
+        try {
+            auto parent = std::wstring(path.substr(0, start));
+            if (!parent.starts_with(L'/')) {
+                if (!current_directory_) {
+                    current_directory_ = terminal_.query_directory(true);
+                }
+                if (!current_directory_) {
+                    return PathCompletion{{},
+                        "ESSH: Current remote directory unavailable. Enter an absolute path to complete it.\r\n"};
+                }
+                parent = in_remote_directory(*current_directory_, parent);
+            }
+            const auto directory = utf8(parent);
+            if (!sftp_) {
+                sftp_.emplace(shell_, stop_, terminal_.cancel_completion);
+            }
+            if (directory != listed_directory_) {
+                entries_ = sftp_->list(directory);
+                listed_directory_ = directory;
+            }
+            return match(prefix, tail, end != path.npos, list_matches);
+        } catch (const std::system_error& error) {
+            if (error.code().value() == ERROR_CANCELLED) {
+                return std::nullopt;
+            }
+            return unavailable(error.what());
+        } catch (const std::exception& error) {
+            return unavailable(error.what());
+        }
+    }
+
+private:
+    PathCompletion unavailable(std::string_view detail)
+    {
+        sftp_.reset();
+        listed_directory_.clear();
+        entries_.clear();
+        return {{}, "ESSH: Remote path completion failed: " + display_remote_directory(detail) + "\r\n"};
+    }
+
+    PathCompletion match(std::wstring_view prefix, std::wstring_view tail, bool followed_by_slash, bool list_matches)
+        const
+    {
+        struct Match {
+            std::wstring name;
+            bool directory;
+        };
+        const auto encoded_prefix = utf8(prefix);
+        const auto encoded_tail = utf8(tail);
+        std::vector<Match> matches;
+        for (const auto& entry : entries_) {
+            const bool directory = entry.type == SftpEntry::Type::directory;
+            if ((!directory && (followed_by_slash || entry.type != SftpEntry::Type::file))
+                || (entry.name.starts_with('.') && !prefix.starts_with(L'.') && !tail.starts_with(L'.'))
+                || !entry.name.starts_with(encoded_prefix) || !entry.name.ends_with(encoded_tail)
+                || entry.name.find('*') != entry.name.npos) {
+                continue;
+            }
+            std::wstring name;
+            try {
+                name = from_utf8(entry.name);
+            } catch (const std::system_error& error) {
+                if (error.code().value() == ERROR_NO_UNICODE_TRANSLATION) {
+                    continue;
+                }
+                throw;
+            }
+            if (name.size() >= prefix.size() + tail.size() && !std::ranges::any_of(name, [](wchar_t character) {
+                return character < L' ' || (character >= 0x7f && character <= 0x9f);
+            })) {
+                matches.push_back({std::move(name), directory});
+            }
+        }
+        if (matches.empty()) {
+            return {{}, "ESSH: No matching remote paths.\r\n"};
+        }
+        if (matches.size() > 1 && list_matches) {
+            constexpr std::size_t display_limit = 50;
+            std::string message = "ESSH remote matches:\r\n";
+            for (std::size_t index = 0; index < std::min(matches.size(), display_limit); ++index) {
+                const auto& candidate = matches[index];
+                message += "  " + utf8(candidate.name) + (candidate.directory ? "/\r\n" : "\r\n");
+            }
+            if (matches.size() > display_limit) {
+                message += "  Showing 50 of " + std::to_string(matches.size()) + " matches. Type more to narrow the list.\r\n";
+            }
+            return {{}, std::move(message), true};
+        }
+
+        const auto addition = [&](const Match& candidate) {
+            return std::wstring_view(candidate.name).substr(prefix.size(),
+                candidate.name.size() - prefix.size() - tail.size());
+        };
+        auto shared = addition(matches.front());
+        for (const auto& candidate : matches) {
+            const auto next = addition(candidate);
+            const auto common = std::ranges::mismatch(shared, next).in1;
+            shared = shared.substr(0, common - shared.begin());
+        }
+        if (!shared.empty() && shared.back() >= 0xd800 && shared.back() <= 0xdbff) {
+            shared.remove_suffix(1);
+        }
+        std::wstring completed(shared);
+        if (matches.size() == 1 && matches.front().directory && tail.empty() && !followed_by_slash) {
+            completed += L'/';
+        }
+        return {std::move(completed), {}, matches.size() > 1};
+    }
+
+    const SshShell& shell_;
+    const TransferTerminal& terminal_;
+    std::stop_token stop_;
+    std::optional<std::string> current_directory_;
+    std::optional<SftpDirectory> sftp_;
+    std::string listed_directory_;
+    std::vector<SftpEntry> entries_;
+};
+
+std::optional<std::wstring> read_download_path(const SshShell& shell, const TransferTerminal& terminal,
+                                                std::stop_token stop)
+{
+    DownloadCompletion completion(shell, terminal, stop);
+    const CompletePath complete = [&](std::wstring_view path, std::size_t cursor, bool list_matches) {
+        return completion.complete(path, cursor, list_matches);
+    };
+    auto input = terminal.read_line("\r\nESSH download. Remote file, folder/ or wildcard (Enter cancels): ", complete);
+    if (!input || input->empty()) {
+        return std::nullopt;
+    }
+    return remote_path(terminal, std::move(*input), false, completion.current_directory(), complete);
+}
+
 bool download_file(const SshShell& shell, const TransferTerminal& terminal, std::stop_token stop, ScpResult& result)
 {
-    auto input = terminal.read_line("\r\nESSH download. Remote file, folder/ or wildcard (Enter cancels): ");
-    if (!input || input->empty()) {
-        return false;
-    }
-    auto remote = remote_path(terminal, std::move(*input), false);
+    auto remote = read_download_path(shell, terminal, stop);
     if (!remote) {
         return false;
     }

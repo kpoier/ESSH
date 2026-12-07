@@ -38,16 +38,18 @@ private:
 
 class LocalLineInput {
 public:
-    enum class Result { unchanged, changed, submitted, cancelled, browse };
+    enum class Result { unchanged, changed, submitted, cancelled, browse, complete };
 
     explicit LocalLineInput(bool single_file = false) : single_file_(single_file) {}
     Result append(wchar_t character);
     std::wstring_view text() const { return text_; }
     std::size_t cursor() const { return cursor_; }
+    bool insert_completion(std::wstring_view suffix);
     std::wstring take_line();
 
 private:
     enum class Key { left, right, home, end, erase, backspace };
+    static constexpr std::size_t line_limit = 32767;
 
     Result accept(wchar_t character, unsigned repeat);
     Result edit(Key key);

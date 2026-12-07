@@ -283,6 +283,10 @@ LocalLineInput::Result LocalLineInput::finish_sequence(std::string_view sequence
             return Result::cancelled;
         }
         constexpr unsigned alt = 0x03;
+        constexpr unsigned shift = 0x10;
+        if (key->virtual_key == 0x09) {
+            return (key->control_state & (control | alt | shift)) == 0 ? accept(L'\t', 1) : Result::unchanged;
+        }
         if (key->virtual_key == 'O' && key->character == 0
             && (key->control_state & control) != 0 && (key->control_state & alt) == 0) {
             return accept(L'\x0f', 1);
@@ -350,6 +354,9 @@ LocalLineInput::Result LocalLineInput::accept(wchar_t character, unsigned repeat
     if (character == L'\x0f' && single_file_ && !pasting_) {
         return Result::browse;
     }
+    if (character == L'\t' && !pasting_) {
+        return Result::complete;
+    }
     if (pasted_newline_) {
         multiline_source_ |= single_file_;
         return Result::unchanged;
@@ -373,7 +380,6 @@ LocalLineInput::Result LocalLineInput::accept(wchar_t character, unsigned repeat
     if (low_surrogate(character) && high == 0) {
         return Result::unchanged;
     }
-    constexpr std::size_t line_limit = 32767;
     const bool pair = low_surrogate(character);
     const std::size_t count = std::min<std::size_t>(repeat, (line_limit - text_.size()) / (pair ? 2 : 1));
     if (count != repeat) {
@@ -424,6 +430,16 @@ std::wstring LocalLineInput::take_line()
     high_surrogate_ = 0;
     single_file_ = false;
     return std::exchange(text_, {});
+}
+
+bool LocalLineInput::insert_completion(std::wstring_view suffix)
+{
+    if (suffix.size() > line_limit - text_.size()) {
+        return false;
+    }
+    text_.insert(cursor_, suffix);
+    cursor_ += suffix.size();
+    return true;
 }
 
 } // namespace essh

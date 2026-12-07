@@ -15,12 +15,17 @@ static int calls;
 static std::wstring sent;
 static fs::path configured_downloads;
 static std::vector<SftpEntry> test_listing;
+static std::vector<std::string> listed_directories;
 
 SftpDirectory::SftpDirectory(const essh::SshShell&, std::stop_token stop, const std::function<bool()>& cancelled)
     : stop_(stop), cancelled_(cancelled) {}
 
 std::vector<SftpEntry> SftpDirectory::list(std::string_view path)
 {
+    listed_directories.emplace_back(path);
+    if (path == "/missing/") {
+        throw std::runtime_error("Missing test directory");
+    }
     return path == "/remote/" ? test_listing : std::vector<SftpEntry>{};
 }
 
@@ -53,9 +58,9 @@ bool check_download(const fs::path& directory, std::wstring local, std::wstring 
     calls = 0;
     const TransferTerminal terminal{
         [&](std::string_view text) { output.append(text); },
-        [&](std::string_view) { return replies.at(prompts++); },
+        [&](std::string_view, const CompletePath&) { return replies.at(prompts++); },
         [] {},
-        [] { return std::optional<std::string>{}; },
+        [](bool) { return std::optional<std::string>{}; },
         [interrupt] { return interrupt; }
     };
     run_transfer(false, {L"test", {}}, terminal, {});
@@ -80,14 +85,79 @@ bool check_batch_rejected(const fs::path& directory, std::vector<SftpEntry> entr
     calls = 0;
     const TransferTerminal terminal{
         [&](std::string_view text) { output.append(text); },
-        [&](std::string_view) { return replies.at(prompts++); },
+        [&](std::string_view, const CompletePath&) { return replies.at(prompts++); },
         [] {},
-        [] { return std::optional<std::string>{}; },
+        [](bool) { return std::optional<std::string>{}; },
         [] { return false; }
     };
     run_transfer(false, {L"test", {}}, terminal, {});
     if (calls != 0 || output.find(reason) == std::string::npos || !fs::is_empty(directory)) {
         std::cerr << "Batch transfer accepted an unsafe name: " << output << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool check_completion(const fs::path& local_file)
+{
+    using Type = SftpEntry::Type;
+    test_listing = {{".hidden", Type::file}, {"backup-01.iso", Type::file}, {"backup-02.iso", Type::file},
+                    {"folder name", Type::directory}, {"file.txt", Type::file}, {"link", Type::other},
+                    {"star*.txt", Type::file}, {"bad\x1b.txt", Type::file}, {"bad\xff.txt", Type::file},
+                    {"face\xf0\x9f\x98\x80.txt", Type::file}, {"face\xf0\x9f\x98\x81.txt", Type::file}};
+    listed_directories.clear();
+    int queries = 0;
+    int prompts = 0;
+    bool ok = true;
+    std::string output;
+    const TransferTerminal terminal{
+        [&](std::string_view text) { output.append(text); },
+        [&](std::string_view, const CompletePath& complete_path) -> std::optional<std::wstring> {
+            ++prompts;
+            if (prompts != 1) {
+                ok &= !complete_path;
+                return prompts == 2 ? local_file.native() : L"y";
+            }
+            if (!complete_path) {
+                ok = false;
+                return std::nullopt;
+            }
+            const auto complete = [&](std::wstring_view path, std::size_t cursor, bool list) {
+                return complete_path(path, cursor, list).value();
+            };
+            const auto shared = complete(L"/remote/ba", 10, false);
+            ok &= shared.suffix == L"ckup-0" && shared.message.empty() && shared.multiple_matches && queries == 0;
+            const auto list = complete(L"/remote/backup-0", 16, true);
+            ok &= list.suffix.empty() && list.message.find("backup-01.iso\r\n  backup-02.iso") != list.message.npos;
+            ok &= complete(L"fol", 3, false).suffix == L"der name/";
+            ok &= complete(L"fol/child", 3, false).suffix == L"der name";
+            ok &= complete(L"fi.txt", 2, false).suffix == L"le";
+            ok &= complete(L".", 1, false).suffix == L"hidden";
+            ok &= complete(L"fac", 3, false).suffix == L"e";
+            ok &= complete(L"fAc", 3, false).message.find("No matching") != std::string::npos;
+            ok &= complete(L"bad", 3, false).message.find("No matching") != std::string::npos;
+            ok &= complete(L"star", 4, false).message.find("No matching") != std::string::npos;
+            ok &= complete(L"link", 4, false).message.find("No matching") != std::string::npos;
+            ok &= complete(L"*.iso", 5, false).message.empty();
+            ok &= listed_directories == std::vector<std::string>{"/remote/"};
+            ok &= complete(L"/missing/x", 10, false).message.find("Missing test directory") != std::string::npos;
+            ok &= complete(L"file", 4, false).suffix == L".txt";
+            return L"file.txt";
+        },
+        [] {},
+        [&](bool editing) {
+            ok &= editing;
+            ++queries;
+            return std::optional<std::string>{"/remote"};
+        },
+        [] { return false; },
+        [] { return false; }
+    };
+    calls = 0;
+    run_transfer(false, {L"test", {}}, terminal, {});
+    if (!ok || queries != 1 || calls != 1 || sent != L"scp://test//remote/file.txt"
+        || output.find("ESSH download complete.") == std::string::npos) {
+        std::cerr << "Unexpected path completion flow: " << output << '\n';
         return false;
     }
     return true;
@@ -112,9 +182,9 @@ int main()
         calls = 0;
         TransferTerminal terminal{
             [](std::string_view) {},
-            [&](std::string_view) { return replies.at(prompts++); },
+            [&](std::string_view, const CompletePath&) { return replies.at(prompts++); },
             [&] { discarded = true; },
-            [] { return std::optional<std::string>{}; },
+            [](bool) { return std::optional<std::string>{}; },
             {}
         };
         run_transfer(true, {L"test", {}}, terminal, {});
@@ -161,6 +231,8 @@ int main()
                                "Remote names conflict on Windows");
     ok &= check_batch_rejected(redirected, {{"safe/../escape.txt", Type::file}}, "cannot be saved");
     ok &= check_batch_rejected(redirected, {{"NUL.txt", Type::file}}, "cannot be saved");
+    ok &= check_completion(redirected / L"tab.txt");
+    fs::remove(redirected / L"tab.txt");
     fs::remove(redirected);
 
     fs::remove(plain);

@@ -137,6 +137,16 @@ int main()
     local_keys(line, L"\b\x1b[36;0;0;1;0;1_\x1b[3~");
     success &= line.text() == L"bc" && line.cursor() == 0;
     success &= local_keys(line, L"\x1b[67;46;0;1;8;1_") == LineResult::cancelled;
+
+    essh::LocalLineInput remote_path;
+    local_keys(remote_path, L"fi.txt\x1b[H\x1b[C\x1b[C");
+    success &= remote_path.append(L'\t') == LineResult::complete;
+    success &= local_keys(remote_path, L"\x1b[9;15;9;1;0;1_") == LineResult::complete;
+    success &= local_keys(remote_path, L"\x1b[9;15;0;1;0;1_") == LineResult::complete;
+    success &= local_keys(remote_path, L"\x1b[9;15;9;0;0;1_\x1b[9;15;9;1;16;1_\x1b[Z") == LineResult::unchanged;
+    success &= local_keys(remote_path, L"\x1b[200~\t\x1b[201~") == LineResult::unchanged;
+    success &= remote_path.insert_completion(L"le") && remote_path.text() == L"file.txt" && remote_path.cursor() == 4;
+
     if (!success) {
         std::cerr << "Unexpected terminal input or local command\n";
     }
