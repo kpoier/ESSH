@@ -294,8 +294,12 @@ struct BatchItem {
 };
 
 struct BatchDownload {
+    struct Skipped {
+        std::wstring path;
+        std::string_view reason;
+    };
     std::vector<BatchItem> items;
-    std::vector<std::wstring> skipped;
+    std::vector<Skipped> skipped;
 };
 
 constexpr std::size_t batch_limit = 20000;
@@ -317,7 +321,7 @@ void list_batch(SftpDirectory& sftp, std::wstring_view remote, const fs::path& r
             throw std::runtime_error("The batch download exceeds the entry limit");
         }
         if (entry.type == SftpEntry::Type::other) {
-            plan.skipped.push_back(child);
+            plan.skipped.push_back({child, "not a regular file or directory"});
             continue;
         }
         if (!windows_file_name(name)) {
@@ -331,6 +335,25 @@ void list_batch(SftpDirectory& sftp, std::wstring_view remote, const fs::path& r
             list_batch(sftp, child, output, std::nullopt, plan, depth + 1);
         }
     }
+}
+
+std::optional<std::wstring_view> first_non_directory(SftpDirectory& sftp, std::wstring_view path)
+{
+    // A trailing slash can make even LSTAT follow a link. Check bare prefixes before opening a directory.
+    for (std::size_t start = 1; start < path.size();) {
+        const auto end = path.find(L'/', start);
+        if (end != start) {
+            const auto prefix = path.substr(0, end);
+            if (sftp.entry_type(utf8(prefix)) != SftpEntry::Type::directory) {
+                return prefix;
+            }
+        }
+        if (end == path.npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return std::nullopt;
 }
 
 bool matches_local_kind(const fs::path& path, bool directory)
@@ -368,7 +391,10 @@ bool batch_download(const SshShell& shell, const TransferTerminal& terminal, std
     terminal.write("\r\nESSH listing remote files... (Ctrl+C cancels)\r\n");
     {
         SftpDirectory sftp(shell, stop, terminal.cancel_download);
-        if (whole_directory) {
+        const auto directory = whole_directory ? std::wstring_view(remote) : parent;
+        if (const auto skipped = first_non_directory(sftp, directory)) {
+            plan.skipped.push_back({std::wstring(*skipped), "not a regular directory"});
+        } else if (whole_directory) {
             const fs::path output(leaf);
             plan.items.push_back({remote, output, true});
             list_batch(sftp, remote, output, std::nullopt, plan);
@@ -376,7 +402,14 @@ bool batch_download(const SshShell& shell, const TransferTerminal& terminal, std
             list_batch(sftp, parent, {}, utf8(leaf), plan);
         }
     }
+    std::string skipped_summary;
+    for (const auto& skipped : plan.skipped) {
+        skipped_summary += "  Skip (";
+        skipped_summary += skipped.reason;
+        skipped_summary += "): " + display_remote_directory(utf8(skipped.path)) + "\r\n";
+    }
     if (plan.items.empty()) {
+        terminal.write(skipped_summary);
         throw std::runtime_error("No matching files or directories");
     }
 
@@ -404,10 +437,7 @@ bool batch_download(const SshShell& shell, const TransferTerminal& terminal, std
             + (item.directory ? "/ -> " : " -> ") + display_remote_directory(utf8(output.native()))
             + (item.replace ? " (overwrite)\r\n" : "\r\n");
     }
-    for (const auto& skipped : plan.skipped) {
-        summary += "  Skip (not a regular file or directory): " + display_remote_directory(utf8(skipped)) + "\r\n";
-    }
-    terminal.write(summary);
+    terminal.write(summary + skipped_summary);
     terminal.discard_input();
     const auto answer = terminal.read_line("Proceed with batch? [y/N] ");
     if (answer != L"y" && answer != L"Y") {

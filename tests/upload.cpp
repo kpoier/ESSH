@@ -20,6 +20,11 @@ static std::vector<std::string> listed_directories;
 SftpDirectory::SftpDirectory(const essh::SshShell&, std::stop_token stop, const std::function<bool()>& cancelled)
     : stop_(stop), cancelled_(cancelled) {}
 
+SftpEntry::Type SftpDirectory::entry_type(std::string_view path)
+{
+    return path == "/remote/link" ? SftpEntry::Type::other : SftpEntry::Type::directory;
+}
+
 std::vector<SftpEntry> SftpDirectory::list(std::string_view path)
 {
     listed_directories.emplace_back(path);
@@ -122,6 +127,34 @@ bool check_batch_ignores_unmatched_invalid_utf8(const fs::path& directory)
         std::cerr << "Unmatched invalid UTF-8 filename interrupted the batch: " << output << '\n';
     }
     return success;
+}
+
+bool check_batch_skips_links()
+{
+    test_listing = {{"link", SftpEntry::Type::other}};
+    for (const auto* path : {L"/remote/link/", L"/remote/link/child/", L"/remote/link/*", L"/remote/li*"}) {
+        std::string output;
+        int prompts = 0;
+        const TransferTerminal terminal{
+            [&](std::string_view text) { output.append(text); },
+            [&](std::string_view, const CompletePath&) -> std::optional<std::wstring> {
+                return ++prompts == 1 ? std::optional<std::wstring>(path) : std::nullopt;
+            },
+            [] {},
+            [](bool) { return std::optional<std::string>{}; },
+            [] { return false; }
+        };
+        listed_directories.clear();
+        calls = 0;
+        run_transfer(false, {L"test", {}}, terminal, {});
+        const bool is_glob = std::wstring_view(path) == L"/remote/li*";
+        if (prompts != 1 || calls != 0 || listed_directories.size() != std::size_t(is_glob)
+            || output.find("Skip (") == output.npos || output.find(": /remote/link\r\n") == output.npos) {
+            std::cerr << "Batch did not skip a symbolic link: " << output << '\n';
+            return false;
+        }
+    }
+    return true;
 }
 
 bool check_completion(const fs::path& local_file)
@@ -258,6 +291,7 @@ int main()
     ok &= check_batch_rejected(redirected, {{"safe/../escape.txt", Type::file}}, "cannot be saved");
     ok &= check_batch_rejected(redirected, {{"NUL.txt", Type::file}}, "cannot be saved");
     ok &= check_batch_ignores_unmatched_invalid_utf8(redirected);
+    ok &= check_batch_skips_links();
     ok &= check_completion(redirected / L"tab.txt");
     fs::remove(redirected / L"tab.txt");
     fs::remove(redirected);

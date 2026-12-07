@@ -17,6 +17,7 @@ struct SftpEntry {
 class SftpDirectory {
 public:
     SftpDirectory(const SshShell& shell, std::stop_token stop, const std::function<bool()>& cancelled);
+    SftpEntry::Type entry_type(std::string_view path);
     std::vector<SftpEntry> list(std::string_view path);
 
 private:

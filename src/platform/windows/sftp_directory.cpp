@@ -11,8 +11,8 @@ namespace {
 constexpr std::size_t packet_limit = 256 * 1024;
 constexpr std::size_t directory_entry_limit = 20000;
 enum Packet : unsigned char {
-    init = 1, version = 2, close_handle = 4, open_dir = 11, read_dir = 12,
-    status = 101, handle = 102, names = 104
+    init = 1, version = 2, close_handle = 4, lstat = 7, open_dir = 11, read_dir = 12,
+    status = 101, handle = 102, names = 104, attributes = 105
 };
 
 void append_number(std::string& buffer, std::uint32_t number)
@@ -170,6 +170,16 @@ std::string SftpDirectory::request(unsigned char type, std::string_view argument
     // Keep the type byte and remove the matched request ID for the directory reader.
     response.erase(1, 4);
     return response;
+}
+
+SftpEntry::Type SftpDirectory::entry_type(std::string_view path)
+{
+    const auto response = request(lstat, path);
+    PacketReader packet(response);
+    if (packet.byte() != attributes) {
+        throw std::runtime_error("Could not read the remote directory attributes over SFTP");
+    }
+    return packet.file_type();
 }
 
 std::vector<SftpEntry> SftpDirectory::list(std::string_view path)
