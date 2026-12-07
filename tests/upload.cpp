@@ -1,5 +1,6 @@
 #include "platform/windows/known_folders.hpp"
 #include "platform/windows/process.hpp"
+#include "platform/windows/sftp_directory.hpp"
 #include "platform/windows/transfer.hpp"
 #include <filesystem>
 #include <fstream>
@@ -13,6 +14,15 @@ namespace fs = std::filesystem;
 static int calls;
 static std::wstring sent;
 static fs::path configured_downloads;
+static std::vector<SftpEntry> test_listing;
+
+SftpDirectory::SftpDirectory(const essh::SshShell&, std::stop_token stop, const std::function<bool()>& cancelled)
+    : stop_(stop), cancelled_(cancelled) {}
+
+std::vector<SftpEntry> SftpDirectory::list(std::string_view path)
+{
+    return path == "/remote/" ? test_listing : std::vector<SftpEntry>{};
+}
 
 fs::path essh::platform::windows::downloads_folder()
 {
@@ -56,6 +66,28 @@ bool check_download(const fs::path& directory, std::wstring local, std::wstring 
         || content != (expected_status == "ESSH download complete." ? "downloaded" : "original")
         || file_count != 1) {
         std::cerr << "Unexpected download destination or cancellation: " << output << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool check_batch_rejected(const fs::path& directory, std::vector<SftpEntry> entries, std::string_view reason)
+{
+    test_listing = std::move(entries);
+    const std::vector<std::wstring> replies{L"/remote/*", directory.native(), L"y"};
+    std::size_t prompts = 0;
+    std::string output;
+    calls = 0;
+    const TransferTerminal terminal{
+        [&](std::string_view text) { output.append(text); },
+        [&](std::string_view) { return replies.at(prompts++); },
+        [] {},
+        [] { return std::optional<std::string>{}; },
+        [] { return false; }
+    };
+    run_transfer(false, {L"test", {}}, terminal, {});
+    if (calls != 0 || output.find(reason) == std::string::npos || !fs::is_empty(directory)) {
+        std::cerr << "Batch transfer accepted an unsafe name: " << output << '\n';
         return false;
     }
     return true;
@@ -124,6 +156,11 @@ int main()
     ok &= !fs::exists(dir / L"source.iso");
     fs::current_path(original_directory);
     fs::remove(redirected / L"source.iso");
+    using Type = SftpEntry::Type;
+    ok &= check_batch_rejected(redirected, {{"case.txt", Type::file}, {"CASE.txt", Type::file}},
+                               "Remote names conflict on Windows");
+    ok &= check_batch_rejected(redirected, {{"safe/../escape.txt", Type::file}}, "cannot be saved");
+    ok &= check_batch_rejected(redirected, {{"NUL.txt", Type::file}}, "cannot be saved");
     fs::remove(redirected);
 
     fs::remove(plain);

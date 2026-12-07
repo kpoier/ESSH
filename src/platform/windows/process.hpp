@@ -29,4 +29,13 @@ struct ScpResult {
                                       std::stop_token stop,
                                       const std::function<bool()>& cancel_download = {});
 
+struct SftpSubsystem {
+    UniqueHandle job;
+    UniqueHandle process;
+    UniqueHandle input;
+    UniqueHandle output;
+};
+
+[[nodiscard]] SftpSubsystem start_sftp_subsystem(std::span<const std::wstring> options, std::wstring_view host);
+
 } // namespace essh::platform::windows

@@ -522,7 +522,7 @@ DWORD TerminalOutput::write_help()
                                      "  ~h  Show ESSH help\r\n"
                                      "  ~p  Show remote directory\r\n"
                                      "  ~u  Upload one file (Ctrl+O to browse)\r\n"
-                                     "  ~d  Download one file\r\n"
+                                     "  ~d  Download files or a folder\r\n"
                                      "  ~?  Show OpenSSH help\r\n");
     if (error != ERROR_SUCCESS || prompt.empty()) {
         return error;

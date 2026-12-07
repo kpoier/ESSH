@@ -3,9 +3,12 @@
 #include "../../remote_directory.hpp"
 #include "known_folders.hpp"
 #include "process.hpp"
+#include "sftp_directory.hpp"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
+#include <set>
 #include <stdexcept>
 
 namespace essh::platform::windows {
@@ -214,22 +217,242 @@ bool upload_file(const SshShell& shell, const TransferTerminal& terminal, std::s
     return true;
 }
 
+ScpResult download_one(const SshShell& shell, const TransferTerminal& terminal, std::stop_token stop,
+                       std::wstring_view remote, const fs::path& destination, bool replace)
+{
+    terminal.write("ESSH downloading... (Ctrl+C cancels)\r\n");
+    StagedDownload staged(destination.parent_path());
+    auto result = run_system_scp(shell.transfer_options, scp_remote_path(shell.transfer_host, remote, true),
+                                 scp_local_path(staged.path()), stop, terminal.cancel_download);
+    if (!stop.stop_requested()) {
+        // SCP finishes its progress meter with LF, which may leave the cursor at the right edge.
+        terminal.write(result.exit_code == 0 ? "\r" : "\r\n");
+        if (result.exit_code == 0) {
+            staged.publish(destination, replace);
+        }
+    }
+    return result;
+}
+
+bool star_matches(std::wstring_view pattern, std::wstring_view name)
+{
+    std::size_t token = 0;
+    std::size_t position = 0;
+    std::size_t star = pattern.npos;
+    std::size_t retry = 0;
+    while (position < name.size()) {
+        if (token < pattern.size() && pattern[token] == L'*') {
+            star = token++;
+            retry = position;
+        } else if (token < pattern.size() && pattern[token] == name[position]) {
+            ++token;
+            ++position;
+        } else if (star != pattern.npos) {
+            token = star + 1;
+            position = ++retry;
+        } else {
+            return false;
+        }
+    }
+    return pattern.substr(token).find_first_not_of(L'*') == pattern.npos;
+}
+
+bool windows_file_name(std::wstring_view name)
+{
+    if (name.empty() || name.find_first_of(L"<>:\"/\\|?*") != name.npos
+        || name.ends_with(L'.') || name.ends_with(L' ')
+        || std::ranges::any_of(name, [](wchar_t character) { return character < L' '; })) {
+        return false;
+    }
+    auto stem = std::wstring(name.substr(0, name.find(L'.')));
+    stem.erase(stem.find_last_not_of(L' ') + 1);
+    for (auto& character : stem) {
+        if (character >= L'a' && character <= L'z') {
+            character -= L'a' - L'A';
+        }
+    }
+    constexpr std::wstring_view devices[]{L"CON", L"PRN", L"AUX", L"NUL", L"CONIN$", L"CONOUT$"};
+    constexpr std::wstring_view port_numbers = L"123456789\u00B9\u00B2\u00B3";
+    return std::ranges::find(devices, stem) == std::end(devices)
+        && !(stem.size() == 4 && (stem.starts_with(L"COM") || stem.starts_with(L"LPT"))
+             && port_numbers.find(stem.back()) != port_numbers.npos);
+}
+
+struct BatchItem {
+    std::wstring remote;
+    fs::path relative;
+    bool directory;
+    bool replace = false;
+};
+
+struct BatchDownload {
+    std::vector<BatchItem> items;
+    std::vector<std::wstring> skipped;
+};
+
+constexpr std::size_t batch_limit = 20000;
+
+void list_batch(SftpDirectory& sftp, std::wstring_view remote, const fs::path& relative,
+                std::optional<std::wstring_view> pattern, BatchDownload& plan, unsigned depth = 0)
+{
+    if (depth > 128) {
+        throw std::runtime_error("The remote directory is too deeply nested");
+    }
+    for (const auto& entry : sftp.list(utf8(remote))) {
+        const auto name = from_utf8(entry.name);
+        if (pattern && (name.starts_with(L'.') || !star_matches(*pattern, name))) {
+            continue;
+        }
+        const std::wstring child = std::wstring(remote) + (remote.ends_with(L'/') ? L"" : L"/") + name;
+        if (plan.items.size() + plan.skipped.size() == batch_limit) {
+            throw std::runtime_error("The batch download exceeds the entry limit");
+        }
+        if (entry.type == SftpEntry::Type::other) {
+            plan.skipped.push_back(child);
+            continue;
+        }
+        if (!windows_file_name(name)) {
+            throw std::runtime_error("Remote entry cannot be saved with its original Windows name: "
+                                     + display_remote_directory(utf8(child)));
+        }
+        const auto output = relative / name;
+        const bool directory = entry.type == SftpEntry::Type::directory;
+        plan.items.push_back({child, output, directory});
+        if (directory) {
+            list_batch(sftp, child, output, std::nullopt, plan, depth + 1);
+        }
+    }
+}
+
+bool matches_local_kind(const fs::path& path, bool directory)
+{
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+            return false;
+        }
+        throw_windows_error("Reading batch destination", error);
+    }
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        || bool(attributes & FILE_ATTRIBUTE_DIRECTORY) != directory) {
+        throw std::runtime_error("Conflicting destination: " + display_remote_directory(utf8(path.native())));
+    }
+    return true;
+}
+
+bool batch_download(const SshShell& shell, const TransferTerminal& terminal, std::stop_token stop,
+                    std::wstring remote, ScpResult& result)
+{
+    const bool whole_directory = remote.ends_with(L'/');
+    while (remote.size() > 1 && remote.ends_with(L'/')) {
+        remote.pop_back();
+    }
+    const auto separator = remote.rfind(L'/');
+    const auto leaf = std::wstring_view(remote).substr(separator + 1);
+    const auto parent = std::wstring_view(remote).substr(0, separator + 1);
+    if (parent.find(L'*') != parent.npos || (whole_directory && !windows_file_name(leaf))) {
+        throw std::runtime_error("Enter a named directory ending with /, or use * in the final path component");
+    }
+
+    BatchDownload plan;
+    terminal.write("\r\nESSH listing remote files... (Ctrl+C cancels)\r\n");
+    {
+        SftpDirectory sftp(shell, stop, terminal.cancel_download);
+        if (whole_directory) {
+            const fs::path output(leaf);
+            plan.items.push_back({remote, output, true});
+            list_batch(sftp, remote, output, std::nullopt, plan);
+        } else {
+            list_batch(sftp, parent, {}, leaf, plan);
+        }
+    }
+    if (plan.items.empty()) {
+        throw std::runtime_error("No matching files or directories");
+    }
+
+    const auto input = terminal.read_line("Local folder (Enter saves in Windows Downloads): ");
+    if (!input || stop.stop_requested()) {
+        return false;
+    }
+    const auto destination = input->empty() ? downloads_folder() : local_path(*input);
+    if (!fs::is_directory(destination)) {
+        throw std::runtime_error("Batch downloads require an existing local folder");
+    }
+    const auto insensitive = [](const std::wstring& left, const std::wstring& right) {
+        return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+    };
+    std::set<std::wstring, decltype(insensitive)> destinations(insensitive);
+    std::string summary = "\r\nESSH batch download\r\n";
+    for (auto& item : plan.items) {
+        const auto output = destination / item.relative;
+        if (!destinations.insert(output.native()).second) {
+            throw std::runtime_error("Remote names conflict on Windows: " + display_remote_directory(utf8(output.native())));
+        }
+        const bool exists = matches_local_kind(output, item.directory);
+        item.replace = exists && !item.directory;
+        summary += "  " + display_remote_directory(utf8(item.remote))
+            + (item.directory ? "/ -> " : " -> ") + display_remote_directory(utf8(output.native()))
+            + (item.replace ? " (overwrite)\r\n" : "\r\n");
+    }
+    for (const auto& skipped : plan.skipped) {
+        summary += "  Skip (not a regular file or directory): " + display_remote_directory(utf8(skipped)) + "\r\n";
+    }
+    terminal.write(summary);
+    terminal.discard_input();
+    const auto answer = terminal.read_line("Proceed with batch? [y/N] ");
+    if (answer != L"y" && answer != L"Y") {
+        return false;
+    }
+
+    for (const auto& item : plan.items) {
+        if (stop.stop_requested() || (terminal.cancel_download && terminal.cancel_download())) {
+            result = {ERROR_CANCELLED, {}};
+            return true;
+        }
+        auto checked = destination;
+        for (const auto& component : item.relative.parent_path()) {
+            checked /= component;
+            if (!matches_local_kind(checked, true)) {
+                throw std::runtime_error("A batch destination folder is unavailable");
+            }
+        }
+        const auto output = destination / item.relative;
+        const bool exists = matches_local_kind(output, item.directory);
+        if (item.directory) {
+            fs::create_directory(output);
+        } else {
+            if (exists && !item.replace) {
+                throw std::runtime_error("A batch destination file appeared after confirmation");
+            }
+            terminal.write("\r\n  " + display_remote_directory(utf8(item.remote)) + "\r\n");
+            result = download_one(shell, terminal, stop, item.remote, output, item.replace);
+            if (result.exit_code != 0) {
+                return true;
+            }
+        }
+    }
+    return true;
+}
+
 bool download_file(const SshShell& shell, const TransferTerminal& terminal, std::stop_token stop, ScpResult& result)
 {
-    auto input = terminal.read_line("\r\nESSH download. Remote file (Enter cancels): ");
+    auto input = terminal.read_line("\r\nESSH download. Remote file, folder/ or wildcard (Enter cancels): ");
     if (!input || input->empty()) {
         return false;
     }
-    const auto remote = remote_path(terminal, std::move(*input), false);
+    auto remote = remote_path(terminal, std::move(*input), false);
     if (!remote) {
         return false;
+    }
+    if (remote->ends_with(L'/') || remote->find(L'*') != remote->npos) {
+        return batch_download(shell, terminal, stop, std::move(*remote), result);
     }
     const auto name = remote->substr(remote->rfind(L'/') + 1);
     if (name.empty() || name == L"." || name == L"..") {
         throw std::runtime_error("Enter the name of a single remote file");
     }
-    const bool default_name = name.find_first_of(L"<>:\"\\|?*") == name.npos
-        && !name.ends_with(L'.') && !name.ends_with(L' ');
+    const bool default_name = windows_file_name(name);
     const auto local = terminal.read_line(default_name
         ? "\r\nLocal file or folder (Enter saves in Windows Downloads): "
         : "\r\nLocal file (choose a Windows file name, Enter cancels): ");
@@ -256,17 +479,7 @@ bool download_file(const SshShell& shell, const TransferTerminal& terminal, std:
                  replace ? "The existing local file will be overwritten.\r\n" : "")) {
         return false;
     }
-    terminal.write("ESSH downloading... (Ctrl+C cancels)\r\n");
-    StagedDownload staged(destination.parent_path());
-    result = run_system_scp(shell.transfer_options, scp_remote_path(shell.transfer_host, *remote, true),
-                            scp_local_path(staged.path()), stop, terminal.cancel_download);
-    if (!stop.stop_requested()) {
-        // SCP finishes its progress meter with LF, which may leave the cursor at the right edge.
-        terminal.write(result.exit_code == 0 ? "\r" : "\r\n");
-    }
-    if (result.exit_code == 0 && !stop.stop_requested()) {
-        staged.publish(destination, replace);
-    }
+    result = download_one(shell, terminal, stop, *remote, destination, replace);
     return true;
 }
 
@@ -292,6 +505,11 @@ void run_transfer(bool upload, const SshShell& shell, const TransferTerminal& te
         } else {
             terminal.write("ESSH transfer failed (scp exit code " + std::to_string(result.exit_code) + ").\r\n");
             report_diagnostics(terminal, result.diagnostics);
+        }
+    } catch (const std::system_error& error) {
+        if (!stop.stop_requested()) {
+            terminal.write(error.code().value() == ERROR_CANCELLED ? "ESSH transfer cancelled.\r\n"
+                : "ESSH transfer failed: " + display_remote_directory(error.what()) + "\r\n");
         }
     } catch (const std::exception& error) {
         if (!stop.stop_requested()) {

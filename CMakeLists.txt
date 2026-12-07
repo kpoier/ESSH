@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ESSH VERSION 1.0.4 LANGUAGES CXX)
+project(ESSH VERSION 1.2.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "ESSH requires Windows.")
@@ -31,6 +31,7 @@ add_executable(essh
     src/platform/windows/file_picker.cpp
     src/platform/windows/known_folders.cpp
     src/platform/windows/process.cpp
+    src/platform/windows/sftp_directory.cpp
     src/platform/windows/terminal.cpp
     src/platform/windows/transfer.cpp
 )

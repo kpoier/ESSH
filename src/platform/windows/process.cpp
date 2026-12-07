@@ -182,6 +182,20 @@ UniqueHandle start_ssh_with_standard_handles()
     }
 }
 
+UniqueHandle transfer_job()
+{
+    UniqueHandle job(CreateJobObjectW(nullptr, nullptr));
+    if (!job) {
+        throw_windows_error("CreateJobObjectW for OpenSSH");
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        throw_windows_error("SetInformationJobObject for OpenSSH");
+    }
+    return job;
+}
+
 } // namespace
 
 std::uint32_t run_system_ssh()
@@ -264,15 +278,7 @@ ScpResult run_system_scp(std::span<const std::wstring> options, std::wstring_vie
     // SCP only enables its live progress meter when standard output is a terminal.
     const auto progress_output = cancel_download ? inherit_standard_handle(STD_OUTPUT_HANDLE) : UniqueHandle{};
 
-    const UniqueHandle job(CreateJobObjectW(nullptr, nullptr));
-    if (!job) {
-        throw_windows_error("CreateJobObjectW for SCP");
-    }
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
-        throw_windows_error("SetInformationJobObject for SCP");
-    }
+    const auto job = transfer_job();
 
     std::wstring arguments = L" -s -B -oControlMaster=no -oControlPath=none -oSessionType=subsystem"
                              L" -oForkAfterAuthentication=no -oStdinNull=no -oTunnel=no -S";
@@ -335,6 +341,57 @@ ScpResult run_system_scp(std::span<const std::wstring> options, std::wstring_vie
         (void)wait_for_ssh(process.get());
     }
     return result;
+}
+
+SftpSubsystem start_sftp_subsystem(std::span<const std::wstring> options, std::wstring_view host)
+{
+    SftpSubsystem sftp;
+    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+    HANDLE reader = nullptr;
+    HANDLE writer = nullptr;
+    if (!CreatePipe(&reader, &writer, &security, 64 * 1024)) {
+        throw_windows_error("Creating the SFTP request pipe");
+    }
+    const UniqueHandle child_input(reader);
+    sftp.input.reset(writer);
+    if (!CreatePipe(&reader, &writer, &security, 64 * 1024)) {
+        throw_windows_error("Creating the SFTP response pipe");
+    }
+    sftp.output.reset(reader);
+    const UniqueHandle child_output(writer);
+    if (!SetHandleInformation(sftp.input.get(), HANDLE_FLAG_INHERIT, 0)
+        || !SetHandleInformation(sftp.output.get(), HANDLE_FLAG_INHERIT, 0)) {
+        throw_windows_error("Isolating the SFTP protocol pipes");
+    }
+    const HANDLE null_error = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                          &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (null_error == INVALID_HANDLE_VALUE) {
+        throw_windows_error("Opening NUL for SFTP diagnostics");
+    }
+    const UniqueHandle child_error(null_error);
+    sftp.job = transfer_job();
+
+    std::wstring arguments = L" -s -oBatchMode=yes -oRequestTTY=no -oControlMaster=no -oControlPath=none"
+                             L" -oSessionType=subsystem -oForkAfterAuthentication=no -oStdinNull=no"
+                             L" -oPermitLocalCommand=no -oClearAllForwardings=yes -oTunnel=no";
+    for (const auto& option : options) {
+        append_argument(arguments, option);
+    }
+    arguments += L" -oConnectTimeout=10 --";
+    if (host.starts_with(L'[') && host.ends_with(L']')) {
+        host = host.substr(1, host.size() - 2);
+    }
+    append_argument(arguments, host);
+    append_argument(arguments, L"sftp");
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = child_input.get();
+    startup.hStdOutput = child_output.get();
+    startup.hStdError = child_error.get();
+    sftp.process = start_process(system_openssh_path(), arguments, startup, TRUE,
+                                 CREATE_NO_WINDOW | CREATE_SUSPENDED, sftp.job.get());
+    return sftp;
 }
 
 } // namespace essh::platform::windows
