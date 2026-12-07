@@ -242,14 +242,14 @@ ScpResult download_one(const SshShell& shell, const TransferTerminal& terminal, 
     return result;
 }
 
-bool star_matches(std::wstring_view pattern, std::wstring_view name)
+bool star_matches(std::string_view pattern, std::string_view name)
 {
     std::size_t token = 0;
     std::size_t position = 0;
     std::size_t star = pattern.npos;
     std::size_t retry = 0;
     while (position < name.size()) {
-        if (token < pattern.size() && pattern[token] == L'*') {
+        if (token < pattern.size() && pattern[token] == '*') {
             star = token++;
             retry = position;
         } else if (token < pattern.size() && pattern[token] == name[position]) {
@@ -262,7 +262,7 @@ bool star_matches(std::wstring_view pattern, std::wstring_view name)
             return false;
         }
     }
-    return pattern.substr(token).find_first_not_of(L'*') == pattern.npos;
+    return pattern.substr(token).find_first_not_of('*') == pattern.npos;
 }
 
 bool windows_file_name(std::wstring_view name)
@@ -301,16 +301,17 @@ struct BatchDownload {
 constexpr std::size_t batch_limit = 20000;
 
 void list_batch(SftpDirectory& sftp, std::wstring_view remote, const fs::path& relative,
-                std::optional<std::wstring_view> pattern, BatchDownload& plan, unsigned depth = 0)
+                std::optional<std::string_view> pattern, BatchDownload& plan, unsigned depth = 0)
 {
     if (depth > 128) {
         throw std::runtime_error("The remote directory is too deeply nested");
     }
     for (const auto& entry : sftp.list(utf8(remote))) {
-        const auto name = from_utf8(entry.name);
-        if (pattern && (name.starts_with(L'.') || !star_matches(*pattern, name))) {
+        // Match SFTP filename bytes before decoding entries that will be saved on Windows.
+        if (pattern && (entry.name.starts_with('.') || !star_matches(*pattern, entry.name))) {
             continue;
         }
+        const auto name = from_utf8(entry.name);
         const std::wstring child = std::wstring(remote) + (remote.ends_with(L'/') ? L"" : L"/") + name;
         if (plan.items.size() + plan.skipped.size() == batch_limit) {
             throw std::runtime_error("The batch download exceeds the entry limit");
@@ -372,7 +373,7 @@ bool batch_download(const SshShell& shell, const TransferTerminal& terminal, std
             plan.items.push_back({remote, output, true});
             list_batch(sftp, remote, output, std::nullopt, plan);
         } else {
-            list_batch(sftp, parent, {}, leaf, plan);
+            list_batch(sftp, parent, {}, utf8(leaf), plan);
         }
     }
     if (plan.items.empty()) {

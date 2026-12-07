@@ -98,6 +98,32 @@ bool check_batch_rejected(const fs::path& directory, std::vector<SftpEntry> entr
     return true;
 }
 
+bool check_batch_ignores_unmatched_invalid_utf8(const fs::path& directory)
+{
+    using Type = SftpEntry::Type;
+    test_listing = {{"bad\xff.bin", Type::file}, {"good.txt", Type::file}};
+    std::size_t prompts = 0;
+    const std::vector<std::wstring> replies{L"/remote/*.txt", directory.native(), L"y"};
+    std::string output;
+    const TransferTerminal terminal{
+        [&](std::string_view text) { output.append(text); },
+        [&](std::string_view, const CompletePath&) { return replies.at(prompts++); },
+        [] {},
+        [](bool) { return std::optional<std::string>{}; },
+        [] { return false; }
+    };
+    calls = 0;
+    run_transfer(false, {L"test", {}}, terminal, {});
+    const auto downloaded = directory / L"good.txt";
+    const bool success = calls == 1 && sent == L"scp://test//remote/good.txt"
+        && output.find("ESSH download complete.") != output.npos && fs::is_regular_file(downloaded);
+    fs::remove(downloaded);
+    if (!success) {
+        std::cerr << "Unmatched invalid UTF-8 filename interrupted the batch: " << output << '\n';
+    }
+    return success;
+}
+
 bool check_completion(const fs::path& local_file)
 {
     using Type = SftpEntry::Type;
@@ -231,6 +257,7 @@ int main()
                                "Remote names conflict on Windows");
     ok &= check_batch_rejected(redirected, {{"safe/../escape.txt", Type::file}}, "cannot be saved");
     ok &= check_batch_rejected(redirected, {{"NUL.txt", Type::file}}, "cannot be saved");
+    ok &= check_batch_ignores_unmatched_invalid_utf8(redirected);
     ok &= check_completion(redirected / L"tab.txt");
     fs::remove(redirected / L"tab.txt");
     fs::remove(redirected);
