@@ -23,6 +23,8 @@ ctest --test-dir build -C Release --output-on-failure
 
 `--version` 顯示 ESSH 的版本，`-V` 顯示 Windows OpenSSH 的版本。開發時可將上述命令中的 `Release` 改成 `Debug`。Git 會排除 `build/` 內的建置產物。
 
+[GitHub Releases](https://github.com/kpoier/ESSH/releases) 提供 Windows x64 ZIP。推送 `main` 時會自動建置和測試，首次通過的新版本會發佈到 Releases。[發佈工作流程](.github/workflows/README.md)
+
 和使用 `ssh` 一樣，可傳入已設定的主機別名，或指定使用者、主機和連接埠。
 
 ```powershell
