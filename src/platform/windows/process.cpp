@@ -347,7 +347,7 @@ ScpResult run_system_scp(std::span<const std::wstring> options, std::wstring_vie
     }
     const UniqueHandle child_input(null_input);
     // SCP only enables its live progress meter when standard output is a terminal.
-    const auto progress_output = cancel_download ? inherit_standard_handle(STD_OUTPUT_HANDLE) : UniqueHandle{};
+    const auto progress_output = inherit_standard_handle(STD_OUTPUT_HANDLE);
 
     const auto job = transfer_job();
 

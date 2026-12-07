@@ -7,7 +7,7 @@
 - `known_folders.cpp` 和 `known_folders.hpp` 讀取 Windows 為目前使用者設定的「下載」資料夾，供下載目的地留空時使用。`~l` 用同一路徑開啟檔案總管。[Microsoft Known Folder 說明](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath)
 - `sftp_directory.cpp` 和 `sftp_directory.hpp` 透過 Windows OpenSSH 的 SFTP 子系統讀取目錄，區分一般檔案、資料夾和特殊項目。批次下載共用一條目錄查詢連線，並以現有 SCP 流程逐檔暫存和存檔。下載路徑的 Tab 補全也使用此目錄介面。[SFTP v3 協議](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02)
 - `transfer.cpp` 的批次下載在讀取起始目錄前，透過 `SftpDirectory::entry_type()` 使用 `LSTAT` 逐段檢查路徑，遇到符號連結就略過。萬用字元以 SFTP 回傳的檔名字節比對，只解碼符合的檔名，接著檢查能否用原名存到 Windows。[SFTP 屬性查詢](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02#section-6.8)
-- `process.cpp` 的 `run_system_scp()` 以非互動模式執行系統的 `scp.exe`，透過 SFTP 傳輸。下載時將 SCP 的進度輸出接到本機主控台，錯誤訊息仍由 ESSH 擷取。`terminal.cpp` 偵測下載期間的 `Ctrl+C`，由 `run_system_scp()` 停止傳輸程序。
+- `process.cpp` 的 `run_system_scp()` 以非互動模式執行系統的 `scp.exe`，透過 SFTP 傳輸。上傳與下載皆將 SCP 的進度輸出接到本機主控台，錯誤訊息仍由 ESSH 擷取。`terminal.cpp` 偵測下載期間的 `Ctrl+C`，由 `run_system_scp()` 停止傳輸程序。
 - `process.cpp` 的 `run_local_command_prompt()` 在 `~c` 時把本機主控台交給 Windows `cmd.exe`，並在離開後還原主控台模式。SSH 斷線時會關閉該次命令提示字元。
 - `win32.hpp` 提供共用的 Win32 控制代碼、COM 初始化、主控台模式還原及錯誤回報。
 

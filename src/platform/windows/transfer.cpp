@@ -222,6 +222,10 @@ bool upload_file(const SshShell& shell, const TransferTerminal& terminal, std::s
     terminal.write("ESSH uploading...\r\n");
     result = run_system_scp(shell.transfer_options, scp_local_path(source.native()),
                             scp_remote_path(shell.transfer_host, folder, false), stop);
+    if (!stop.stop_requested()) {
+        // The live SCP meter ends with LF. Restore the left margin for ESSH status.
+        terminal.write(result.exit_code == 0 ? "\r" : "\r\n");
+    }
     return true;
 }
 
