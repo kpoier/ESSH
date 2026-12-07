@@ -121,6 +121,7 @@ Thomas 回報候選版測試無問題，確認可進入正式版。v1.0.0 的 x6
 - [x] 以工作流程的指令在本機建置 Windows x64 ZIP，4 項 CTest 通過，解壓後的執行檔顯示 `ESSH 1.0.1`。
 - [x] 以替身測試首次發佈、沿用相同提交的標籤、跳過已發佈的版本，以及草稿、標籤衝突、查詢失敗和缺少 ZIP 時停止發佈。
 - [ ] 首次推送工作流程後，確認 GitHub Actions 可從 SHA-256 倉庫取出程式碼，並將 ZIP 發佈到符合版號的 Release。再次推送同一版號，確認已發佈的檔案保留。
+- [ ] 在後續 GitHub Releases 提供可直接下載的 Windows x64 `essh.exe`。將 `LICENSE` 的完整 MIT 授權內嵌到執行檔並以 `essh --license` 顯示。在已啟用 Windows OpenSSH Client 的環境驗證單檔可直接執行、登入及傳輸。
 
 ## v1.1.0 本地操作
 
