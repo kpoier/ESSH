@@ -1,3 +1,4 @@
+#include "essh_license.hpp"
 #include "essh_version.hpp"
 #include "platform/windows/process.hpp"
 #include "platform/windows/terminal.hpp"
@@ -13,6 +14,10 @@ int wmain(int argc, wchar_t* argv[])
     try {
         if (argc == 2 && std::wstring_view(argv[1]) == L"--version") {
             std::cout << "ESSH " << essh_version << '\n';
+            return EXIT_SUCCESS;
+        }
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--license") {
+            std::cout << essh_mit_license;
             return EXIT_SUCCESS;
         }
         if (argc == 2 && argv[1] == essh::platform::windows::console_mode_probe_argument) {

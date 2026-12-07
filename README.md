@@ -1,6 +1,6 @@
 # ESSH（Enhanced SSH）
 
-ESSH 是 Windows 上的 SSH 命令列工具，透過 Windows 內建的 OpenSSH 沿用現有的主機別名、設定、認證和登入畫面。目前版本為 `v1.0.3`，可查看遠端工作目錄，並在同一個終端機內上傳或下載單一檔案。
+ESSH 是 Windows 上的 SSH 命令列工具，透過 Windows 內建的 OpenSSH 沿用現有的主機別名、設定、認證和登入畫面。目前版本為 `v1.0.4`，可查看遠端工作目錄，並在同一個終端機內上傳或下載單一檔案。
 
 ## 開發環境
 
@@ -23,7 +23,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 `--version` 顯示 ESSH 的版本，`-V` 顯示 Windows OpenSSH 的版本。開發時可將上述命令中的 `Release` 改成 `Debug`。Git 會排除 `build/` 內的建置產物。
 
-[GitHub Releases](https://github.com/kpoier/ESSH/releases) 提供 Windows x64 ZIP。推送 `main` 時會自動建置和測試，首次通過的新版本會發佈到 Releases。[發佈工作流程](.github/workflows/README.md)
+Windows x64 發佈檔案包含可直接執行的 `essh.exe` 及 ZIP。使用單檔時，請先啟用 Windows 的 OpenSSH 用戶端。`essh.exe --license` 可查看完整 MIT 授權。[GitHub Releases](https://github.com/kpoier/ESSH/releases) · [發佈工作流程](.github/workflows/README.md)
 
 和使用 `ssh` 一樣，可傳入已設定的主機別名，或指定使用者、主機和連接埠。
 

@@ -1,12 +1,18 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ESSH VERSION 1.0.3 LANGUAGES CXX)
+project(ESSH VERSION 1.0.4 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "ESSH requires Windows.")
 endif()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS shell/bash/essh.bash)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS LICENSE)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" ESSH_MIT_LICENSE)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/essh_license.hpp" CONTENT [=[
+#pragma once
+inline constexpr char essh_mit_license[] = R"essh_license(@ESSH_MIT_LICENSE@)essh_license";
+]=] @ONLY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shell/bash/essh.bash" ESSH_BASH_QUERY)
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/essh_bash_query.hpp" CONTENT [=[
 #pragma once
@@ -42,6 +48,8 @@ if(BUILD_TESTING)
     add_test(NAME version COMMAND essh --version)
     string(REPLACE "." "[.]" ESSH_VERSION_PATTERN "${PROJECT_VERSION}")
     set_tests_properties(version PROPERTIES PASS_REGULAR_EXPRESSION "^ESSH ${ESSH_VERSION_PATTERN}[\r\n]*$")
+    add_test(NAME license COMMAND essh --license)
+    set_tests_properties(license PROPERTIES PASS_REGULAR_EXPRESSION "THE SOFTWARE IS PROVIDED")
 
     add_executable(essh_upload_test tests/upload.cpp src/platform/windows/transfer.cpp src/remote_directory.cpp)
     target_include_directories(essh_upload_test PRIVATE src)

@@ -41,15 +41,18 @@ jobs:
           $tag = "v$($Matches[1])"
           $archive = "build-actions/essh-$tag-windows-x64.zip"
           Compress-Archive -LiteralPath $executable, 'LICENSE', 'README.md' -DestinationPath $archive
+          Copy-Item -LiteralPath $executable -Destination build-actions/essh.exe
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "archive=$archive" >> $env:GITHUB_OUTPUT
 
-      - name: Upload the Windows ZIP
+      - name: Upload the Windows executable and ZIP
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: essh-windows-x64-${{ github.run_attempt }}
-          path: ${{ steps.package.outputs.archive }}
+          path: |
+            build-actions/essh.exe
+            ${{ steps.package.outputs.archive }}
           if-no-files-found: error
 
   publish:
@@ -62,7 +65,7 @@ jobs:
       group: essh-release-${{ needs.build.outputs.tag }}
       cancel-in-progress: false
     steps:
-      - name: Download the tested ZIP
+      - name: Download the tested release files
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
@@ -86,7 +89,9 @@ jobs:
           fi
 
           archive="dist/essh-$RELEASE_TAG-windows-x64.zip"
+          executable="dist/essh.exe"
           test -f "$archive"
+          test -f "$executable"
           tag_ref="refs/tags/$RELEASE_TAG"
           tag_commit=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$tag_ref" "$tag_ref^{}" |
             awk 'NR == 1 || $2 ~ /\^\{\}$/ { commit = $1 } END { print commit }')
@@ -98,5 +103,5 @@ jobs:
             exit 1
           fi
 
-          gh release create "$RELEASE_TAG" "$archive" --repo "$GITHUB_REPOSITORY" \
+          gh release create "$RELEASE_TAG" "$archive" "$executable" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "ESSH $RELEASE_TAG" --generate-notes
