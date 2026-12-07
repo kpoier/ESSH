@@ -121,7 +121,7 @@ Thomas 回報候選版測試無問題，確認可進入正式版。v1.0.0 的 x6
 - [x] 以工作流程的指令在本機建置 Windows x64 ZIP，4 項 CTest 通過，解壓後的執行檔顯示 `ESSH 1.0.1`。
 - [x] 以替身測試首次發佈、沿用相同提交的標籤、跳過已發佈的版本，以及草稿、標籤衝突、查詢失敗和缺少 ZIP 時停止發佈。
 - [x] GitHub Actions 已從 SHA-256 倉庫取出程式碼，完成建置、測試及 ZIP 發佈。[首次發佈工作流程](https://github.com/kpoier/ESSH/actions/runs/47733852422) · [v1.0.1 Release](https://github.com/kpoier/ESSH/releases/tag/v1.0.1)
-- [ ] 同一版號再次推送後，確認工作流程跳過發佈，原 Release 的標籤及附件保留。
+- [x] v1.4.0 再次推送時，工作流程判定該版已發佈並跳過。確認標籤仍指向原提交，兩種附件的 SHA-256 均維持原值。[同版工作流程](https://github.com/kpoier/ESSH/actions/runs/47773865327) · [v1.4.0 Release](https://github.com/kpoier/ESSH/releases/tag/v1.4.0)
 
 ## v1.0.2 Windows 下載資料夾
 
@@ -160,11 +160,11 @@ Thomas 回報候選版測試無問題，確認可進入正式版。v1.0.0 的 x6
 - [x] Thomas 回報在日常 Ubuntu 主機切換目錄後，以 `~d` 下載相對路徑可正常使用。上傳紀錄另確認 `~u` 的遠端目的地留空時會存到遠端目前目錄。
 - [x] Thomas 從檔案總管拖入含中文的檔案，以 `~u` 上傳到相對目的地 `temp/`，並以遠端 `ls` 確認檔案到達。
 - [x] Thomas 在上傳確認提示輸入 `hh`，ESSH 顯示傳輸已取消並返回 Bash 提示行。
-- [ ] 在 Windows Terminal 用 `~d` 停在下載確認提示，等待遠端背景訊息。確認提示及游標維持正常，取消後背景訊息只出現一次。本機 ConPTY 已驗證輸出順序。[實機驗收步驟](tests/README.md#傳輸提示與遠端輸出)
+- [x] 在 Windows Terminal 中以 v1.4.1 複驗 `~d` 的下載確認提示。遠端背景訊息到達時，確認列及可見游標維持原位。取消後背景訊息只出現一次，本機沒有新檔，原 SSH 工作階段仍可使用。[實機驗收步驟](tests/README.md#傳輸提示與遠端輸出)
 
 ## v1.4.1 傳輸修正與上傳進度
 
-- [x] `~u` 的 Windows 選檔視窗在收到 SSH 工作階段停止通知後自行關閉。以 Windows ConPTY 和本機 SSH 重複驗證：確認原生視窗出現後中斷 SSH，視窗和 ESSH 程序皆自行結束。Thomas 原本能重現的 Windows Terminal 環境待複驗。
+- [x] `~u` 的 Windows 選檔視窗在收到 SSH 工作階段停止通知後自行關閉。以 Windows ConPTY 與 Windows Terminal 連到本機 SSH 驗證，確認原生視窗出現後中斷 SSH，視窗和 ESSH 程序皆自行結束。
 - [x] 批次下載先比對萬用字元，再解碼符合的檔名。用本機 SSH/SFTP 驗證目錄有檔名含無效 UTF-8 的 `.bin` 檔時，`*.txt` 仍能下載 `good.txt` 並核對內容。
 - [x] 用本機 SSH/SFTP 驗證 `link/`、絕對路徑、失效連結、批次起始路徑中的連結與萬用字元匹配到的連結均會標示為略過。一般檔案仍可從同一批次下載。
 - [x] `~u` 顯示即時百分比、已上傳量、速度與預估剩餘時間。從 PowerShell 和 CMD 上傳限速的 32 MiB 檔案，確認進度持續更新、兩端 SHA-256 相同，並能繼續使用原 SSH 工作階段。
