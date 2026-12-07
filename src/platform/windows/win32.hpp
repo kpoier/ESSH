@@ -43,4 +43,22 @@ public:
     ComApartment& operator=(const ComApartment&) = delete;
 };
 
+class ConsoleMode {
+public:
+    ConsoleMode(HANDLE handle, DWORD previous, DWORD mode) : handle_(handle), previous_(previous)
+    {
+        if (!SetConsoleMode(handle_, mode)) {
+            throw_windows_error("Setting the Windows console mode");
+        }
+    }
+
+    ~ConsoleMode() { SetConsoleMode(handle_, previous_); }
+    ConsoleMode(const ConsoleMode&) = delete;
+    ConsoleMode& operator=(const ConsoleMode&) = delete;
+
+private:
+    HANDLE handle_;
+    DWORD previous_;
+};
+
 } // namespace essh::platform::windows

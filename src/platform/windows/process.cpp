@@ -13,7 +13,7 @@
 namespace essh::platform::windows {
 namespace {
 
-std::wstring system_openssh_path(std::wstring_view executable = L"ssh.exe")
+std::wstring system_directory()
 {
     std::array<wchar_t, MAX_PATH> directory{};
     const auto length = GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size()));
@@ -24,7 +24,12 @@ std::wstring system_openssh_path(std::wstring_view executable = L"ssh.exe")
         throw_windows_error("GetSystemDirectoryW", ERROR_INSUFFICIENT_BUFFER);
     }
 
-    return std::wstring(directory.data(), length) + L"\\OpenSSH\\" + std::wstring(executable);
+    return std::wstring(directory.data(), length);
+}
+
+std::wstring system_openssh_path(std::wstring_view executable = L"ssh.exe")
+{
+    return system_directory() + L"\\OpenSSH\\" + std::wstring(executable);
 }
 
 std::wstring_view command_line_arguments()
@@ -64,9 +69,23 @@ UniqueHandle inherit_standard_handle(DWORD standard_handle)
 
 BOOL WINAPI keep_waiting_on_interrupt(DWORD event)
 {
-    // OpenSSH shares this console and receives the event independently.
+    // The foreground child shares this console and receives the event independently.
     return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT;
 }
+
+class ConsoleInterruptHandler {
+public:
+    ConsoleInterruptHandler()
+    {
+        if (!SetConsoleCtrlHandler(keep_waiting_on_interrupt, TRUE)) {
+            throw_windows_error("Registering the console interrupt handler");
+        }
+    }
+
+    ~ConsoleInterruptHandler() { SetConsoleCtrlHandler(keep_waiting_on_interrupt, FALSE); }
+    ConsoleInterruptHandler(const ConsoleInterruptHandler&) = delete;
+    ConsoleInterruptHandler& operator=(const ConsoleInterruptHandler&) = delete;
+};
 
 UniqueHandle start_process(const std::wstring& application, std::wstring_view arguments,
                            STARTUPINFOW& startup, BOOL inherit_handles, DWORD flags, HANDLE job = nullptr)
@@ -86,7 +105,7 @@ UniqueHandle start_process(const std::wstring& application, std::wstring_view ar
         && (!AssignProcessToJobObject(job, child.get()) || ResumeThread(thread.get()) == DWORD(-1))) {
         const DWORD error = GetLastError();
         TerminateProcess(child.get(), EXIT_FAILURE);
-        throw_windows_error("Starting the SCP process in its job", error);
+        throw_windows_error("Starting the child process in its job", error);
     }
     return child;
 }
@@ -206,6 +225,58 @@ std::uint32_t run_system_ssh()
 
     const auto process = start_ssh_with_standard_handles();
     return wait_for_ssh(process.get());
+}
+
+void run_local_command_prompt(std::stop_token stop)
+{
+    if (stop.stop_requested()) {
+        return;
+    }
+    const auto input = inherit_standard_handle(STD_INPUT_HANDLE);
+    const auto output = inherit_standard_handle(STD_OUTPUT_HANDLE);
+    const auto error = inherit_standard_handle(STD_ERROR_HANDLE);
+    DWORD input_mode = 0;
+    DWORD output_mode = 0;
+    if (!GetConsoleMode(input.get(), &input_mode) || !GetConsoleMode(output.get(), &output_mode)) {
+        throw_windows_error("Reading the local command prompt's console mode");
+    }
+
+    const ConsoleInterruptHandler interrupts;
+    constexpr DWORD cooked_input = ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
+    const ConsoleMode cooked(input.get(), input_mode, (input_mode & ~ENABLE_VIRTUAL_TERMINAL_INPUT) | cooked_input);
+    const ConsoleMode local_output(output.get(), output_mode, output_mode & ~DISABLE_NEWLINE_AUTO_RETURN);
+
+    // Keep programs deliberately started from cmd alive after a normal exit. If SSH closes while
+    // cmd has the console, end that foreground session so the ESSH input worker can finish.
+    const UniqueHandle job(CreateJobObjectW(nullptr, nullptr));
+    if (!job) {
+        throw_windows_error("Creating the local command prompt job");
+    }
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = input.get();
+    startup.hStdOutput = output.get();
+    startup.hStdError = error.get();
+    const auto process = start_process(system_directory() + L"\\cmd.exe", L" /d /k prompt [ESSH local] $P$G",
+                                       startup, TRUE, CREATE_SUSPENDED, job.get());
+    while (!stop.stop_requested()) {
+        const DWORD status = WaitForSingleObject(process.get(), 50);
+        if (status == WAIT_OBJECT_0) {
+            return;
+        }
+        if (status == WAIT_FAILED) {
+            const DWORD failure = GetLastError();
+            TerminateJobObject(job.get(), ERROR_CANCELLED);
+            throw_windows_error("Waiting for the local command prompt", failure);
+        }
+    }
+    if (WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT) {
+        if (!TerminateJobObject(job.get(), ERROR_CANCELLED)) {
+            throw_windows_error("Closing the local command prompt");
+        }
+        (void)wait_for_ssh(process.get());
+    }
 }
 
 UniqueHandle start_ssh_in_pseudoconsole(HPCON pseudoconsole)

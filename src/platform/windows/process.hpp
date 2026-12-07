@@ -14,6 +14,7 @@ namespace essh::platform::windows {
 inline constexpr std::wstring_view console_mode_probe_argument = L"--essh-probe-console-mode";
 
 [[nodiscard]] std::uint32_t run_system_ssh();
+void run_local_command_prompt(std::stop_token stop);
 [[nodiscard]] UniqueHandle start_ssh_in_pseudoconsole(HPCON pseudoconsole);
 [[nodiscard]] UniqueHandle start_console_mode_probe(HPCON pseudoconsole);
 int run_console_mode_probe();

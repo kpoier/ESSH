@@ -99,6 +99,12 @@ int main()
     input.append("l\r\x1b[200~~l\x1b[201~", result);
     success &= result.commands == std::vector{essh::LocalCommand::local_downloads};
     success &= result.forwarded == "\r\r\x1b[200~~l\x1b[201~";
+    result = {};
+    input.append("\r~\x1b[67;46;99;1;0;1_", result);
+    input.append("\recho ~c\r\x1b[200~~c\x1b[201~", result);
+    success &= result.commands == std::vector{essh::LocalCommand::local_shell};
+    success &= result.forwarded == "\r\recho ~c\r\x1b[200~~c\x1b[201~";
+    success &= check("local modes stay disabled during authentication", {"~l\r", "~c\r"}, "~l\r~c\r", 0, false);
 
     using LineResult = essh::LocalLineInput::Result;
     essh::LocalLineInput upload_source(true);

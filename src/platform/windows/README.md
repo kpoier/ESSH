@@ -7,7 +7,8 @@
 - `known_folders.cpp` 和 `known_folders.hpp` 讀取 Windows 為目前使用者設定的「下載」資料夾，供下載目的地留空時使用。`~l` 用同一路徑開啟檔案總管。[Microsoft Known Folder 說明](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath)
 - `sftp_directory.cpp` 和 `sftp_directory.hpp` 透過 Windows OpenSSH 的 SFTP 子系統讀取目錄，區分一般檔案、資料夾和特殊項目。批次下載共用一條目錄查詢連線，並以現有 SCP 流程逐檔暫存和存檔。[SFTP v3 協議](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02)
 - `process.cpp` 的 `run_system_scp()` 以非互動模式執行系統的 `scp.exe`，透過 SFTP 傳輸。下載時將 SCP 的進度輸出接到本機主控台，錯誤訊息仍由 ESSH 擷取。`terminal.cpp` 偵測下載期間的 `Ctrl+C`，由 `run_system_scp()` 停止傳輸程序。
-- `win32.hpp` 提供共用的 Win32 控制代碼自動釋放及錯誤回報。
+- `process.cpp` 的 `run_local_command_prompt()` 在 `~c` 時把本機主控台交給 Windows `cmd.exe`，並在離開後還原主控台模式。SSH 斷線時會關閉該次命令提示字元。
+- `win32.hpp` 提供共用的 Win32 控制代碼、COM 初始化、主控台模式還原及錯誤回報。
 
 互動啟動時，ESSH 會在同一個 ConPTY 內啟動短暫的輔助程序。它只查詢主控台模式，在 OpenSSH 切換到互動模式後結束，通知 ESSH 啟用本地指令。認證階段的按鍵仍交給 OpenSSH。[GetConsoleMode 文件](https://learn.microsoft.com/en-us/windows/console/getconsolemode)
 
@@ -15,6 +16,6 @@
 
 在專案根目錄建置後，可執行 `.\build\Debug\essh.exe -V` 驗證啟動。用 `.\build\Debug\essh.exe -G homelab` 查看主機別名的解析結果，或用 `.\build\Debug\essh.exe homelab` 登入。
 
-本機傳輸提示在下一行清空回覆列。傳輸期間，終端機暫存一般遠端輸出，結束時依序重播，並視需要恢復 Bash 提示。緩衝上限為 256 KiB，超出時會清出緩衝並恢復即時顯示。
+本機傳輸提示在下一行清空回覆列。本機命令模式和傳輸期間，終端機暫存一般遠端輸出，結束時依序重播，並視需要恢復 Bash 提示。緩衝上限為 256 KiB，超出時會清出緩衝並恢復即時顯示。
 
 解析相對遠端路徑之前，ESSH 可在兩個輸入欄位之間重播尚未顯示的 SSH 輸出並等待新的 Bash 提示，讓 `cd` 後的查詢取得新目錄。查詢逾時會隱藏該次輸入回顯，提示使用遠端絕對路徑。

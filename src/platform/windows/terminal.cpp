@@ -67,8 +67,8 @@ public:
     DWORD write(std::string_view text);
     DWORD write_transfer_prompt(std::string_view prompt);
     DWORD write_local_line(std::wstring_view text, std::size_t cursor);
-    void begin_transfer();
-    DWORD end_transfer(bool& refresh_prompt);
+    void begin_local_input();
+    DWORD end_local_input(bool& refresh_prompt);
     DWORD write_remote(std::string_view text);
     DWORD note_input();
     DWORD receive_report(const DirectoryReport& report);
@@ -95,7 +95,7 @@ private:
     std::condition_variable_any directory_arrived_;
     bool transfer_query_ = false;
     bool defer_remote_output_ = false;
-    bool transfer_started_at_prompt_ = false;
+    bool local_input_started_at_prompt_ = false;
     std::string deferred_remote_output_;
     std::optional<std::string> transfer_directory_;
     std::uint64_t request_number_ = 0;
@@ -207,24 +207,6 @@ bool ConsoleInput::poll_cancel(LocalLineInput& keys)
     }
     return false;
 }
-
-class ConsoleMode {
-public:
-    ConsoleMode(HANDLE handle, DWORD previous, DWORD mode) : handle_(handle), previous_(previous)
-    {
-        if (!SetConsoleMode(handle_, mode)) {
-            throw_windows_error("SetConsoleMode for ConPTY");
-        }
-    }
-
-    ~ConsoleMode() { SetConsoleMode(handle_, previous_); }
-    ConsoleMode(const ConsoleMode&) = delete;
-    ConsoleMode& operator=(const ConsoleMode&) = delete;
-
-private:
-    HANDLE handle_;
-    DWORD previous_;
-};
 
 struct Pipe {
     UniqueHandle read;
@@ -362,6 +344,52 @@ std::optional<std::wstring> read_local_line(ConsoleInput& console, LocalLineInpu
     return std::nullopt;
 }
 
+bool takes_local_input(LocalCommand command)
+{
+    return command == LocalCommand::upload || command == LocalCommand::download || command == LocalCommand::local_shell;
+}
+
+DWORD run_local_mode(ConsoleInput& console, TerminalOutput& output, std::stop_token stop)
+{
+    console.discard();
+    if (const DWORD error = output.write("\r\nESSH local Command Prompt. Type exit to return to SSH.\r\n");
+        error != ERROR_SUCCESS) {
+        return error;
+    }
+    try {
+        run_local_command_prompt(stop);
+    } catch (const std::exception& error) {
+        return stop.stop_requested() ? ERROR_SUCCESS
+            : output.write("\r\nESSH local Command Prompt failed: " + display_remote_directory(error.what()) + "\r\n");
+    }
+    return stop.stop_requested() ? ERROR_SUCCESS : output.write("\r\nESSH returned to SSH.\r\n");
+}
+
+void run_terminal_transfer(LocalCommand command, ConsoleInput& console, TerminalOutput& output, HANDLE pipe,
+                           const SshShell& shell, std::stop_token stop)
+{
+    // The first local prompt starts with any unread input from the same console read.
+    LocalLineInput local_line(command == LocalCommand::upload);
+    LocalLineInput download_keys;
+    const TransferTerminal terminal{
+        [&output](std::string_view text) {
+            if (const DWORD status = output.write(text); status != ERROR_SUCCESS) {
+                throw_windows_error("Displaying transfer status", status);
+            }
+        },
+        [&console, &local_line, &output, stop](std::string_view prompt) {
+            return read_local_line(console, local_line, output, prompt, stop);
+        },
+        [&console, &local_line] {
+            console.discard();
+            local_line = LocalLineInput{};
+        },
+        [&output, pipe, stop] { return output.query_transfer_directory(pipe, stop); },
+        [&console, &download_keys] { return console.poll_cancel(download_keys); }
+    };
+    run_transfer(command == LocalCommand::upload, shell, terminal, stop);
+}
+
 DWORD forward_input(HANDLE console_handle, HANDLE pipe, TerminalOutput& output, HANDLE mode_probe, const SshShell& shell,
                     std::stop_token stop)
 {
@@ -405,7 +433,7 @@ DWORD forward_input(HANDLE console_handle, HANDLE pipe, TerminalOutput& output, 
             }
             mode_probe = nullptr;
         }
-        std::optional<LocalCommand> transfer;
+        std::optional<LocalCommand> local_action;
         std::size_t consumed = 0;
         while (consumed < wide.size()) {
             const auto character = wide[consumed];
@@ -426,39 +454,26 @@ DWORD forward_input(HANDLE console_handle, HANDLE pipe, TerminalOutput& output, 
                 }
                 escape_input.append({utf8.data(), static_cast<std::size_t>(length)}, input);
             }
-            if (!input.commands.empty()
-                && (input.commands.back() == LocalCommand::upload || input.commands.back() == LocalCommand::download)) {
-                transfer = input.commands.back();
+            if (!input.commands.empty() && takes_local_input(input.commands.back())) {
+                local_action = input.commands.back();
                 input.commands.pop_back();
                 break;
             }
         }
         console.consume(consumed);
         DWORD error = dispatch_terminal_input(pipe, output, input, stop);
-        if (error == ERROR_SUCCESS && transfer && !stop.stop_requested()) {
-            // The first local prompt starts with any unread input from the same console read.
-            LocalLineInput local_line(*transfer == LocalCommand::upload);
-            LocalLineInput download_keys;
-            const TransferTerminal terminal{
-                [&output](std::string_view text) {
-                    if (const DWORD status = output.write(text); status != ERROR_SUCCESS) {
-                        throw_windows_error("Displaying transfer status", status);
-                    }
-                },
-                [&console, &local_line, &output, stop](std::string_view prompt) {
-                    return read_local_line(console, local_line, output, prompt, stop);
-                },
-                [&console, &local_line] {
-                    console.discard();
-                    local_line = LocalLineInput{};
-                },
-                [&output, pipe, stop] { return output.query_transfer_directory(pipe, stop); },
-                [&console, &download_keys] { return console.poll_cancel(download_keys); }
-            };
-            output.begin_transfer();
-            run_transfer(*transfer == LocalCommand::upload, shell, terminal, stop);
+        if (error == ERROR_SUCCESS && local_action && !stop.stop_requested()) {
+            output.begin_local_input();
+            if (*local_action == LocalCommand::local_shell) {
+                error = run_local_mode(console, output, stop);
+            } else {
+                run_terminal_transfer(*local_action, console, output, pipe, shell, stop);
+            }
             bool refresh_prompt = false;
-            error = output.end_transfer(refresh_prompt);
+            const DWORD replay_error = output.end_local_input(refresh_prompt);
+            if (error == ERROR_SUCCESS) {
+                error = replay_error;
+            }
             if (error == ERROR_SUCCESS && !stop.stop_requested()) {
                 // Input typed while the independent process was running stays local.
                 console.discard();
@@ -525,6 +540,7 @@ DWORD TerminalOutput::write_help()
                                      "  ~u  Upload one file (Ctrl+O to browse)\r\n"
                                      "  ~d  Download files or a folder\r\n"
                                      "  ~l  Open Windows Downloads\r\n"
+                                     "  ~c  Open a local Windows Command Prompt\r\n"
                                      "  ~?  Show OpenSSH help\r\n");
     if (error != ERROR_SUCCESS || prompt.empty()) {
         return error;
@@ -548,24 +564,24 @@ DWORD TerminalOutput::write_transfer_prompt(std::string_view prompt)
     return write_locked(std::string(prompt) + "\r\n\x1b[2K");
 }
 
-void TerminalOutput::begin_transfer()
+void TerminalOutput::begin_local_input()
 {
     const std::lock_guard lock(mutex_);
     defer_remote_output_ = true;
-    transfer_started_at_prompt_ = directory_query_.prompt_ready();
+    local_input_started_at_prompt_ = directory_query_.prompt_ready();
 }
 
-DWORD TerminalOutput::end_transfer(bool& refresh_prompt)
+DWORD TerminalOutput::end_local_input(bool& refresh_prompt)
 {
     const std::lock_guard lock(mutex_);
     defer_remote_output_ = false;
-    refresh_prompt = transfer_started_at_prompt_ || directory_query_.prompt_ready();
+    refresh_prompt = local_input_started_at_prompt_ || directory_query_.prompt_ready();
     if (deferred_remote_output_.empty()) {
         return ERROR_SUCCESS;
     }
     // The returning Bash prompt, if present, is already painted by the replay.
     const DWORD error = display_remote_locked(std::exchange(deferred_remote_output_, {}));
-    refresh_prompt = error == ERROR_SUCCESS && transfer_started_at_prompt_ && !directory_query_.prompt_ready();
+    refresh_prompt = error == ERROR_SUCCESS && local_input_started_at_prompt_ && !directory_query_.prompt_ready();
     return error;
 }
 
@@ -831,7 +847,7 @@ std::optional<std::string> TerminalOutput::query_transfer_directory(HANDLE pipe,
     if (stop.stop_requested() || start_directory_query_locked(command) != DirectoryQuery::Request::send) {
         return std::nullopt;
     }
-    transfer_started_at_prompt_ = true;
+    local_input_started_at_prompt_ = true;
     transfer_directory_.reset();
     transfer_query_ = true;
     lock.unlock();

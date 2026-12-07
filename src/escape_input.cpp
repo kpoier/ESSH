@@ -98,6 +98,7 @@ std::optional<LocalCommand> local_command(char key)
     case 'u': return LocalCommand::upload;
     case 'd': return LocalCommand::download;
     case 'l': return LocalCommand::local_downloads;
+    case 'c': return LocalCommand::local_shell;
     default: return std::nullopt;
     }
 }
