@@ -1,6 +1,7 @@
 #include "transfer.hpp"
 
 #include "../../remote_directory.hpp"
+#include "known_folders.hpp"
 #include "process.hpp"
 
 #include <array>
@@ -230,12 +231,12 @@ bool download_file(const SshShell& shell, const TransferTerminal& terminal, std:
     const bool default_name = name.find_first_of(L"<>:\"\\|?*") == name.npos
         && !name.ends_with(L'.') && !name.ends_with(L' ');
     const auto local = terminal.read_line(default_name
-        ? "\r\nLocal file or folder (Enter saves in the current Windows directory): "
+        ? "\r\nLocal file or folder (Enter saves in Windows Downloads): "
         : "\r\nLocal file (choose a Windows file name, Enter cancels): ");
     if (!local || (local->empty() && !default_name)) {
         return false;
     }
-    auto destination = local->empty() ? fs::current_path() : local_path(*local);
+    auto destination = local->empty() ? downloads_folder() : local_path(*local);
     if (fs::is_directory(destination)) {
         if (!default_name) {
             throw std::runtime_error("Remote filename requires a Windows filename in the destination");

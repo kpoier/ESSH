@@ -1,3 +1,4 @@
+#include "platform/windows/known_folders.hpp"
 #include "platform/windows/process.hpp"
 #include "platform/windows/transfer.hpp"
 #include <filesystem>
@@ -11,6 +12,12 @@ using namespace essh::platform::windows;
 namespace fs = std::filesystem;
 static int calls;
 static std::wstring sent;
+static fs::path configured_downloads;
+
+fs::path essh::platform::windows::downloads_folder()
+{
+    return configured_downloads;
+}
 
 ScpResult essh::platform::windows::run_system_scp(std::span<const std::wstring>, std::wstring_view source,
                                                   std::wstring_view destination, std::stop_token,
@@ -105,7 +112,19 @@ int main()
     ok &= check_download(downloads, downloads.native(), L"n", false, 0, "ESSH transfer cancelled.");
     ok &= check_download(downloads, downloads.native(), L"y", true, 1, "ESSH transfer cancelled.");
     fs::remove(downloads / L"source.iso");
+    fs::current_path(dir);
+    configured_downloads = downloads;
+    ok &= check_download(downloads, L"", L"y", false, 1, "ESSH download complete.");
+    fs::remove(downloads / L"source.iso");
     fs::remove(downloads);
+    const auto redirected = dir / L"redirected downloads";
+    fs::create_directory(redirected);
+    configured_downloads = redirected;
+    ok &= check_download(redirected, L"", L"y", false, 1, "ESSH download complete.");
+    ok &= !fs::exists(dir / L"source.iso");
+    fs::current_path(original_directory);
+    fs::remove(redirected / L"source.iso");
+    fs::remove(redirected);
 
     fs::remove(plain);
     fs::remove(spaced);

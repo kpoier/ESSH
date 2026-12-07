@@ -4,6 +4,7 @@
 - `terminal.cpp` 和 `terminal.hpp` 提供 `run_interactive_ssh()`。它使用 ConPTY 轉送 Unicode 輸入和終端輸出，並同步視窗尺寸。收到 `~p` 時，ESSH 依主控台上已呈現的 Bash 提示行判斷是否可送出查詢。輸出按 OSC 7 回覆的位置切開，對應的回顯會在成功時略過。終端機結束時讀完剩餘輸出，再還原本機模式。[ConPTY 文件](https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session)
 - `transfer.cpp` 和 `transfer.hpp` 處理 `~u` 與 `~d` 的遠端路徑查詢及傳輸確認，本地提示接續讀取 `terminal.cpp` 已讀入的主控台資料。上傳可讀取含引號及尾端空白的單檔路徑，並在確認前檢查來源是否為一般檔案。下載先寫入目的資料夾內的暫存檔，成功後才移到使用者確認的路徑。
 - `file_picker.cpp` 和 `file_picker.hpp` 在 `~u` 的來源提示收到 `Ctrl+O` 時，以 Windows `IFileOpenDialog` 選取單一檔案。選取的路徑交回上傳流程，對話框也會在 SSH 工作階段結束時關閉。[Microsoft 選檔視窗介面](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ifileopendialog)
+- `known_folders.cpp` 和 `known_folders.hpp` 讀取 Windows 為目前使用者設定的「下載」資料夾，供下載目的地留空時使用。[Microsoft Known Folder 說明](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath)
 - `process.cpp` 的 `run_system_scp()` 以非互動模式執行系統的 `scp.exe`，透過 SFTP 傳輸。下載時將 SCP 的進度輸出接到本機主控台，錯誤訊息仍由 ESSH 擷取。`terminal.cpp` 偵測下載期間的 `Ctrl+C`，由 `run_system_scp()` 停止傳輸程序。
 - `win32.hpp` 提供共用的 Win32 控制代碼自動釋放及錯誤回報。
 
