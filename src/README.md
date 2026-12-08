@@ -6,4 +6,17 @@
 - `remote_directory.cpp` 和 `remote_directory.hpp` 辨識空白 Bash 提示行、擷取 OSC 7 回覆並解碼絕對路徑。`DirectoryQuery` 記錄查詢進度與逾時狀態，`DirectoryEchoTail` 辨識回覆後才出現的查詢指令尾端，`display_remote_directory()` 轉義顯示用的控制字元。
 - [`platform/`](platform/README.md) 放置 Windows OpenSSH 啟動器與 ConPTY 實作。
 
-使用範例見[專案根目錄的建置與執行說明](../README.md#建置與執行)。
+## 本機建置
+
+使用 Windows 11、CMake 3.21 以上及 Visual Studio 2022。安裝 Visual Studio 的「使用 C++ 的桌面開發」工作負載，含 MSVC v143 和 Windows SDK。
+
+在專案根目錄開啟 PowerShell 或 CMD，執行以下命令。
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\essh.exe --version
+```
+
+建置 Debug 版時，把上述命令中的 `Release` 改成 `Debug`。登入及傳檔步驟見[快速入門](../README.md#開始使用)。

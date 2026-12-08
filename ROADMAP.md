@@ -4,7 +4,7 @@ ESSH 採用方案 A。Windows 端由 C++20 程式啟動系統內建的 OpenSSH�
 
 ## v0.1.0 開發環境（已驗證）
 
-開發者可以依照 [建置說明](README.md#建置與執行)，在 Windows 11 使用 CMake 和 MSVC 編譯並執行 `essh.exe`。
+開發者可以依照本機建置說明，在 Windows 11 使用 CMake 和 MSVC 編譯並執行 `essh.exe`。[建置說明](src/README.md#本機建置)
 
 - [x] 在 x64 Debug 建置成功後執行 `essh.exe`，確認顯示 `ESSH development build`。
 - [x] 初始化本機 Git，加入 MIT 授權、根目錄與 `src/` 的 README，並確認 Git 排除建置產物及本機開發設定。
